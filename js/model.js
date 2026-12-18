@@ -77,7 +77,7 @@ function attach({ o, u, P }, w) {
 }
 
 /** Corrige la posición para que el elemento no se salga de su pared. */
-function keepInside(o, L) {
+export function keepInside(o, L) {
   const w = o.kind ? Math.min(openW(o), L) : 0, k = o.kind ? o.anchor : 0;
   o.at = Math.max(0, Math.min(L - w, o.at - k * w)) + k * w;
 }
@@ -177,42 +177,6 @@ export const stdThick = (type) => (type === 'albanileria' ? settings.albanileria
 export function wallHeight(w) {
   if (w.height != null) return w.height;
   return w.kind === 'half' ? settings.halfHeight : settings.wallHeight;
-}
-
-/**
- * Cambia el largo de una pared moviendo una de sus esquinas a lo largo de la pared.
- * Las paredes vecinas de la esquina movida se ajustan (largo/ángulo) para seguir unidas.
- * (En la etapa 5 se agregan el candado y la pregunta de qué esquina dejar fija.)
- */
-export function setWallLength(w, L) {
-  const moving = movableEnd(w);
-  if (!moving) return;
-  const fixed = moving === w.a ? w.b : w.a;
-  const before = wallsAt(moving).map((o) => ({ o, L: line(o).L }));  const F = doc.nodes[fixed], P = doc.nodes[moving];
-  const d = Math.hypot(P.x - F.x, P.y - F.y) || 1;
-  P.x = F.x + ((P.x - F.x) / d) * L;
-  P.y = F.y + ((P.y - F.y) / d) * L;
-  w.len = L;
-  for (const o of wallsAt(moving)) {
-    if (o.id === w.id) continue;
-    const A = doc.nodes[o.a], B = doc.nodes[o.b];
-    o.len = Math.round(Math.hypot(B.x - A.x, B.y - A.y) * 10) / 10;
-  }
-  // Puertas y ventanas conservan su distancia a la esquina que no se movió
-  for (const { o, L: L0 } of before) {
-    const L1 = line(o).L;
-    for (const it of attachedTo(o.id)) {
-      if (o.a === moving) it.at += L1 - L0;
-      keepInside(it, L1);
-    }
-  }
-}
-
-/** Esquina que se mueve al cambiar el largo, o null si el candado lo impide. */
-export function movableEnd(w) {
-  if (w.fixed) return null;
-  const order = degree(w.b) > 1 && degree(w.a) === 1 ? [w.a, w.b] : [w.b, w.a];
-  return order.find((n) => !wallsAt(n).some((o) => o.fixed)) || null;
 }
 
 // ---------- Historial ----------

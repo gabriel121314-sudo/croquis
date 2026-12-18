@@ -29,12 +29,17 @@ export function ends(wallId) {
   return out;
 }
 
-/** Medida real de una pared sola, del lado que se toca si se puede. */
-export function wallLen(w, wp) {
+/** Cara que mide solo esta pared (no una pared más larga), del lado que se toca si se puede. */
+export function ownRun(w, wp) {
   const runs = [G.runOf.get(hkey(w.id, w.a)), G.runOf.get(hkey(w.id, w.b))];
   if (wp && sideOf(G.geo[w.id], wp) < 0) runs.reverse();
   const own = runs.filter((r) => r.hs.length === 1);
-  const r = own.find((x) => x.inner) || own[0];
+  return own.find((x) => x.inner) || own[0];
+}
+
+/** Medida real de una pared sola. */
+export function wallLen(w, wp) {
+  const r = ownRun(w, wp);
   if (r) return r.len;
   const [a, b] = ends(w.id);
   return Math.round((w.len - a - b) * 10) / 10;
@@ -98,8 +103,8 @@ export function openingAt(p, tol) {
 }
 
 export function markPoint(m) {
-  const g = G.geo[m.wall];
-  return { x: g.A.x + g.u.x * m.at, y: g.A.y + g.u.y * m.at };
+  const { a, b } = doc.walls[m.wall], A = doc.nodes[a], B = doc.nodes[b], L = dist(A, B) || 1;
+  return { x: A.x + ((B.x - A.x) / L) * m.at, y: A.y + ((B.y - A.y) / L) * m.at };
 }
 
 export function markAt(p, tol) {

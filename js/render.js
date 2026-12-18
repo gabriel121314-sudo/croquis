@@ -126,7 +126,7 @@ export function render(ui = {}) {
     const p = pts(g.poly);
     let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab') + (w.kind === 'half' ? ' half' : '');
     if (ui.eraseTarget === w.id) cls += ' erase-target';
-    if (ui.selected === w.id) cls += ' selected';
+    if (ui.selected?.includes(w.id)) cls += ' selected';
     outline += `<polygon class="wall-outline${w.fixed ? ' fixed' : ''}" points="${p}"/>`;
     fill += `<polygon class="${cls}" points="${p}"/>`;
   }
@@ -158,7 +158,7 @@ export function render(ui = {}) {
     const tip = add(P, mul(g.u, m.dir * px(14)));
     overlay += `<g class="mark${ui.eraseTarget === m.id ? ' erase-target' : ''}">
       <path class="mark-line" d="M${f(a.x)} ${f(a.y)}L${f(b.x)} ${f(b.y)}M${f(P.x)} ${f(P.y)}L${f(tip.x)} ${f(tip.y)}"/>
-      <circle class="mark-dot" cx="${f(P.x)}" cy="${f(P.y)}" r="${f(px(5))}"/>
+      <circle class="mark-dot" cx="${f(P.x)}" cy="${f(P.y)}" r="${f(px(ui.preview?.snap?.includes(m.id) ? 13 : 5))}"/>
       ${textAt(add(P, mul(g.u, -0.5)), add(P, mul(g.u, 0.5)), mul(g.n, m.side), off + fs * 2, fmtLen(m.d), 'mark-label', fs)}</g>`;
   }
   // Esquinas: puntos de referencia fáciles de tocar. Los extremos libres se ven más grandes.
@@ -167,6 +167,14 @@ export function render(ui = {}) {
       const c = G.center[n.id] || n, free = degree(n.id) === 1, on = ui.preview?.snap?.includes(n.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : free ? 11 : 8))}" stroke-width="${f(px(on ? 4 : free ? 3 : 2.5))}"/>`;
     }
+  }
+
+  // Esquina que queda fija al cambiar el largo de una pared
+  if (ui.anchor && doc.nodes[ui.anchor]) {
+    const c = G.center[ui.anchor] || doc.nodes[ui.anchor], k = px(22) / 24;
+    overlay += `<circle class="anchor-dot" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(17))}" stroke-width="${f(px(3))}"/>
+      <g transform="translate(${f(c.x)} ${f(c.y)}) scale(${k}) translate(-12 -12.5)">
+      <path class="lock-arc" stroke-width="3" d="M8 11V7.5a4 4 0 0 1 8 0V11"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/></g>`;
   }
 
   const pv = ui.preview;

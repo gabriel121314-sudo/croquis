@@ -11,9 +11,10 @@ export const isDialogOpen = () => current !== null;
  * cfg = {
  *   title, note?, wide?, okLabel?,
  *   fields: [{ key, label, unit, value?, min, max, chips?: number[], group?: string }],
- *   segments?: [{ key, label?, value, choices: [{ value, label, icon? }] }],
+ *   segments?: [{ key, label?, value, choices: [{ value, label, icon? }], show?(vals) }],
  *   info?(vals) -> html,
- *   onChange?(vals, api), onOk(vals), onCancel?()
+ *   valid?(vals) -> si se puede aceptar,
+ *   onChange?(vals, api), onOk(vals), onCancel?(), onClose?() (siempre, antes de las otras dos)
  * }
  * vals: { <campo>: número, <segmento>: valor, touched: Set de claves cambiadas por el usuario }
  * api.setField(key, value): cambia un campo sin marcarlo como tocado.
@@ -39,7 +40,7 @@ export function openMeasureDialog(cfg) {
     const v = parseNum(st.values[f.key]);
     return Number.isFinite(v) && v >= f.min && v <= f.max;
   };
-  const allValid = () => cfg.fields.every(fieldValid);
+  const allValid = () => cfg.fields.every(fieldValid) && (!cfg.valid || cfg.valid(vals()));
   const api = {
     setField(key, value) {
       st.values[key] = value != null ? String(Math.round(value * 10) / 10).replace('.', ',') : '';
@@ -67,6 +68,7 @@ export function openMeasureDialog(cfg) {
       }
     }
     for (const s of segments) {
+      if (s.show && !s.show(vals())) continue;
       if (s.label) h += `<div class="seg-label">${s.label}</div>`;
       h += `<div class="row">${s.choices
         .map((c) => `<button class="seg ${st.seg[s.key] === c.value ? 'on' : ''}" data-seg="${s.key}" data-val="${c.value}">${c.icon || ''}${c.label}</button>`)
@@ -223,5 +225,6 @@ export function closeDialog(cancelled) {
   c.cleanup?.();
   el.hidden = true;
   el.innerHTML = '';
+  c.cfg.onClose?.();
   if (cancelled) c.cfg.onCancel?.();
 }

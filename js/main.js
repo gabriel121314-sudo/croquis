@@ -1,13 +1,14 @@
-// Croquis de terreno — etapas 1 a 4.
+// Croquis de terreno — etapas 1 a 5.
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
 import { G, hkey, wallAt, rebuild, bodyAt, bodyAcross } from './topology.js';
 import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
 import { detachRoom, movingNodes, isRoomFixed } from './move.js';
-import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, local, wallLen } from './openings.js';
+import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, markPoint, local } from './openings.js';
+import { choices, movable, canChooseShift, applyLength, takeState, putState } from './resize.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
-import { openMeasureDialog, openTextDialog, isDialogOpen } from './dialog.js';
+import { openMeasureDialog, openTextDialog, isDialogOpen, closeDialog } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
 import { ICONS } from './icons.js';
 import { dist, sub, add, mul, norm, rotate, cross, deg, rad, projSeg } from './geom.js';
@@ -24,7 +25,8 @@ const ui = {
   tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'rotate' | 'lock' | null (mover)
   preview: null,
   eraseTarget: null,
-  selected: null,      // pared con su panel abierto
+  selected: null,      // paredes (ids) con su panel abierto
+  anchor: null,        // esquina que queda fija al cambiar un largo
   draft: null,         // puerta/ventana/vano que se está por poner
   editing: null,       // copia con los cambios del que tiene su panel abierto
   selectedRoom: null,  // habitación resaltada (al moverla o nombrarla)
@@ -109,7 +111,7 @@ function setupToolbar() {
       { id: 'door', label: 'Puerta', icon: 'door', kind: 'tool' },
       { id: 'win', label: 'Ventana', icon: 'window', kind: 'tool' },
       { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
-      { id: 'tape', label: 'Wincha', icon: 'tape', kind: 'tool' },
+      { id: 'tape', label: 'Flexómetro', icon: 'tape', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
       { id: 'rotate', label: 'Girar 90°', icon: 'rotate', kind: 'tool' },
       { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
@@ -157,9 +159,9 @@ function toolHint() {
     const pre = ui.tool === 'half' ? 'Media altura: ' : '';
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
-      : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
+      : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas; también puedes partir de una marca.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
   } else if (ui.tool === 'erase') setHint('Toca lo que quieres borrar');
-  else if (NAMES[ui.tool]) setHint(`${NAMES[ui.tool]}: toca la pared donde va, o una marca de la wincha`);
+  else if (NAMES[ui.tool]) setHint(`${NAMES[ui.tool]}: toca la pared donde va, o una marca del flexómetro`);
   else if (ui.tool === 'tape') setHint('Toca la pared, cerca de la esquina desde donde quieres medir');
   else if (ui.tool === 'rotate') setHint('Toca dentro de una habitación para girarla 90°');
   else if (ui.tool === 'lock') setHint('Toca una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
@@ -167,8 +169,8 @@ function toolHint() {
   else setHint('Arrastra una habitación o un texto para moverlo. Deja el dedo apretado para editar.');
 }
 
-function doUndo() { wallTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
-function doRedo() { wallTool.reset(); if (M.redo()) { toolHint(); changed({ prompt: false }); } }
+function doUndo() { closeDialog(true); wallTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
+function doRedo() { closeDialog(true); wallTool.reset(); if (M.redo()) { toolHint(); changed({ prompt: false }); } }
 
 function toggleSnap() {
   prefs.snapAngle = !prefs.snapAngle;
@@ -210,6 +212,20 @@ function findNode(wp, maxPx = CORNER_PX) {
   return best;
 }
 
+/**
+ * Punto que atrae el inicio o el final de una pared: la esquina o la marca del flexómetro
+ * más cercana al dedo. Devuelve { id, x, y, mark? }.
+ */
+function findAnchor(wp) {
+  const n = findNode(wp), m = markAt(wp, px(CORNER_PX));
+  if (!m) return n;
+  const P = markPoint(m);
+  if (n && (dist(P, n) < 2 || Math.min(dist(n, wp), dist(G.center[n.id] || n, wp)) < dist(P, wp))) return n;
+  return { id: m.id, x: P.x, y: P.y, mark: m };
+}
+/** Lo que tapa la pared o la esquina de llegada, mirando en la dirección dir. */
+const anchorBody = (t, dir) => (t.mark ? bodyAcross(G.geo[t.mark.wall], dir) : bodyAt(t.id, dir));
+
 const findWall = (wp) => wallAt(wp, px(20));
 
 /** Pared única que llega a un extremo libre, y su dirección de llegada. */
@@ -248,10 +264,18 @@ function placeWall(start, a, startExt, dir, len, opts) {
   }
   if (!best) {
     const hit = wallBodyAt(e, CLOSE_CM, a, start);
-    if (hit) { endExt = bodyAcross(G.geo[hit.wall.id], back); best = M.splitWall(hit.wall.id, hit.q); }
+    if (hit) { endExt = bodyAcross(G.geo[hit.wall.id], back); 
+      // Punto exacto de la pared al que apunta (la medida se escribe hasta su cara)
+      const wall = hit.wall, r = projSeg(add(e, mul(dir, endExt)), M.doc.nodes[wall.a], M.doc.nodes[wall.b]);
+      best = M.splitWall(wall.id, r.t > 0 && r.t < 1 ? r.q : hit.q);
+    }
   }
   const b = best || M.addNode(e.x, e.y);
   const id = M.addWall(a, b, Math.round((len + startExt + (best ? endExt : 0)) * 10) / 10, opts);
+  // Las marcas del flexómetro donde empieza o termina ya cumplieron su función
+  for (const m of Object.values(M.doc.marks)) {
+    if ([a, b].some((n) => dist(M.doc.nodes[n], markPoint(m)) < 0.5)) delete M.doc.marks[m.id];
+  }
   // Si prolonga una pared existente, sigue alineada con ella
   const w = M.doc.walls[id];
   for (const o of M.wallsAt(a)) {
@@ -301,8 +325,9 @@ const wallTool = {
 
   down(sp, wp) {
     if (!this.pending) {
-      const n = findNode(wp);
-      if (n) this.pending = { start: { x: n.x, y: n.y }, startNode: n.id, firstDone: false };
+      const n = findAnchor(wp);
+      if (n?.mark) this.pending = { start: { x: n.x, y: n.y }, startNode: null, startWall: n.mark.wall, startMark: n.id, firstDone: false };
+      else if (n) this.pending = { start: { x: n.x, y: n.y }, startNode: n.id, firstDone: false };
       else {
         // Empezar sobre una pared: se parte en ese punto (al confirmar).
         const hit = wallBodyAt(wp, px(TOUCH_PX));
@@ -325,9 +350,9 @@ const wallTool = {
   showDrag() {
     const p = this.pending;
     const showEnd = this.drag && (this.drag.moved || p.firstDone);
-    const to = showEnd ? findNode(this.drag.cur) : null;
-    const snapTo = to && to.id !== p.startNode ? to : null;
-    ui.preview = { start: p.start, end: showEnd ? snapTo || this.drag.cur : null, snap: [p.startNode, snapTo?.id] };
+    const to = showEnd ? findAnchor(this.drag.cur) : null;
+    const snapTo = to && to.id !== p.startNode && to.id !== p.startMark ? to : null;
+    ui.preview = { start: p.start, end: showEnd ? snapTo || this.drag.cur : null, snap: [p.startNode || p.startMark, snapTo?.id] };
     render(ui);
   },
 
@@ -368,24 +393,25 @@ const wallTool = {
 
 function openNewWall(p, end) {
   // Si el punto final cae sobre una esquina existente, la pared apunta exactamente a ella.
-  const target = findNode(end);
+  const found = findAnchor(end);
+  const target = found && found.id !== p.startNode && found.id !== p.startMark ? found : null;
   let ang;
-  if (target && target.id !== p.startNode) ang = deg(Math.atan2(target.y - p.start.y, target.x - p.start.x));
+  if (target) ang = deg(Math.atan2(target.y - p.start.y, target.x - p.start.x));
   else {
     ang = deg(Math.atan2(end.y - p.start.y, end.x - p.start.x));
     if (prefs.snapAngle) ang = Math.round(ang / 15) * 15;
   }
   const dir = { x: Math.cos(rad(ang)), y: Math.sin(rad(ang)) };
   const t = newWallThick();
-  if (overlaps(p.startNode, dir)) {
+  const along = p.startWall && Math.abs(cross(G.geo[p.startWall].u, dir)) < 0.02; // sobre la misma pared
+  if (along || overlaps(p.startNode, dir)) {
     ui.preview = null; toolHint(); redraw();
     return toast('Ya hay una pared ahí');
   }
   const ext = startBody(p, dir); // la medida empieza donde termina la pared existente
   const from = add(p.start, mul(dir, ext));
   // De esquina a esquina: se propone la medida que falta
-  const toCorner = target && target.id !== p.startNode;
-  const gap = toCorner ? Math.round((dist(p.start, target) - ext - bodyAt(target.id, mul(dir, -1))) * 10) / 10 : null;
+  const gap = target ? Math.round((dist(p.start, target) - ext - anchorBody(target, mul(dir, -1))) * 10) / 10 : null;
   const showPreview = (v) => {
     if (v.len > 0) ui.preview = { start: from, end: add(from, mul(dir, v.len)), thick: t, label: fmtLen(v.len) };
     else ui.preview = { start: p.start, end: add(p.start, mul(dir, Math.max(dist(p.start, end), 1))) };
@@ -396,7 +422,7 @@ function openNewWall(p, end) {
   setHint('Escribe el largo de la pared');
   openMeasureDialog({
     title: kind === 'half' ? 'Pared a media altura' : 'Nueva pared',
-    note: gap > 0 ? 'Medida entre las dos esquinas. Cámbiala si mediste otra cosa.' : '',
+    note: gap > 0 ? 'Medida entre los dos puntos. Cámbiala si mediste otra cosa.' : '',
     fields: [{ key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 }],
     onChange: showPreview,
     onOk: (v) => {
@@ -421,7 +447,7 @@ function openContinue(nodeId, dragEnd) {
   if (dragEnd) side = cross(info.dir, sub(dragEnd, start)) < 0 ? 'left' : 'right';
   const t = newWallThick();
   // Si se llevó hasta otra esquina, se proponen el largo y el ángulo que faltan
-  const hit = dragEnd && findNode(dragEnd);
+  const hit = dragEnd && findAnchor(dragEnd);
   const target = hit && hit.id !== nodeId ? hit : null;
   let exact = null, gap = null, angle = 90;
   if (target) {
@@ -429,7 +455,7 @@ function openContinue(nodeId, dragEnd) {
     const turn = deg(Math.atan2(cross(info.dir, exact), info.dir.x * exact.x + info.dir.y * exact.y));
     side = turn < 0 ? 'left' : 'right';
     angle = Math.round((180 - Math.abs(turn)) * 10) / 10;
-    gap = Math.round((dist(start, target) - bodyAt(target.id, mul(exact, -1))) * 10) / 10;
+    gap = Math.round((dist(start, target) - anchorBody(target, mul(exact, -1))) * 10) / 10;
     if (overlaps(nodeId, exact) || angle < 1) { exact = null; gap = null; angle = 90; }
   }
 
@@ -449,7 +475,7 @@ function openContinue(nodeId, dragEnd) {
   setHint('Escribe el largo y el ángulo');
   openMeasureDialog({
     title: kind === 'half' ? 'Seguir (media altura)' : 'Seguir pared',
-    note: gap > 0 ? 'Medidas hasta la esquina elegida. Cámbialas si mediste otra cosa.' : '90° = esquina recta · 180° = sigue derecho',
+    note: gap > 0 ? 'Medidas hasta el punto elegido. Cámbialas si mediste otra cosa.' : '90° = esquina recta · 180° = sigue derecho',
     fields: [
       { key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 },
       { key: 'angle', label: 'Ángulo', unit: '°', value: angle, min: 1, max: 359, chips: [45, 90, 135, 180] },
@@ -521,63 +547,125 @@ function startRoom() {
 
 // ---------------- Panel de pared (dedo apretado) ----------------
 function openWallPanel(w, wp) {
-  const visible = wallLen(w, wp);
-  ui.selected = w.id;
+  const opts = choices(w, wp);
+  const state = takeState();
+  const selOf = (v) => opts[v.part];
+  const cm = (n) => String(n).replace('.', ',');
+  let part = opts.touched;   // 'tramo' | 'full' (pared completa, si está cortada por otras)
+  let problem = '';          // por qué no se puede aplicar el largo escrito
+  let can = [true, true];    // qué puntas se pueden mover
+
+  let shift = false;         // si se puede elegir cómo se ajusta la pared vecina
+
+  const resized = (v) => v.touched.has('len') && v.len > 0 && v.len !== selOf(v).len;
+  const isFixed = (sel) => sel.walls.some((id) => M.doc.walls[id]?.fixed);
+  /** Punta que queda fija (0 o 1): la única posible, o la que se eligió. null = falta elegir. */
+  const fixedEnd = (v) => (can[0] !== can[1] ? (can[0] ? 1 : 0) : v.keep == null ? null : Number(v.keep));
+
+  // Si una punta está suelta, lo normal es que sea esa la que se mueve
+  const loose = opts.tramo.ends.map((n) => M.degree(n) === 1);
+  const keep0 = !opts.full && loose[0] !== loose[1] ? (loose[0] ? '1' : '0') : null;
+  const P = opts.tramo.ends.map((n) => M.doc.nodes[n]);
+  // Las dos opciones se ordenan igual (la pared completa puede ir en sentido contrario)
+  if (opts.full) {
+    const [f0, f1] = opts.full.ends.map((n) => M.doc.nodes[n]), d = sub(f1, f0), e = sub(P[1], P[0]);
+    if (d.x * e.x + d.y * e.y < 0) { opts.full.ends.reverse(); opts.full.walls.reverse(); }
+  }
+  const back = sub(P[0], P[1]);
+  const corners = [{ value: '0', label: dirName(back) }, { value: '1', label: dirName(mul(back, -1)) }];
+  if (['Derecha', 'Abajo'].includes(corners[0].label)) corners.reverse();
+
+  ui.selected = opts[part].walls;
   render(ui);
   const typeName = (t) => (t === 'albanileria' ? 'albañilería' : 'tabique');
   openMeasureDialog({
     title: w.kind === 'half' ? 'Pared a media altura' : 'Pared',
     fields: [
-      { key: 'len', label: 'Largo', unit: 'cm', value: visible, min: 1, max: 100000 },
+      { key: 'len', label: 'Largo', unit: 'cm', value: opts[part].len, min: 1, max: 100000 },
       { key: 'height', label: 'Alto', unit: 'cm', value: M.wallHeight(w), min: 1, max: 10000 },
       { key: 'thick', label: 'Grosor', unit: 'cm', value: M.wallThick(w), min: 1, max: 200 },
     ],
     segments: [
+      { key: 'keep', label: '¿Qué esquina queda fija?', value: keep0, choices: corners, show: (v) => resized(v) && !isFixed(selOf(v)) && can[0] && can[1] },
       {
-        key: 'type', value: w.type, choices: [
+        key: 'near', label: 'La pared vecina', value: 'bend', show: (v) => resized(v) && shift, choices: [
+          { value: 'bend', label: 'Se inclina' },
+          { value: 'whole', label: 'Se mueve entera' },
+        ],
+      },
+      {
+        key: 'part', label: 'Qué cambiar', value: part, show: () => !!opts.full, choices: [
+          { value: 'tramo', label: `Tramo ${cm(opts.tramo.len)}` },
+          { value: 'full', label: `Entera ${cm(opts.full?.len)}` },
+        ],
+      },
+      {
+        key: 'type', value: w.type, show: (v) => !resized(v), choices: [
           { value: 'tabique', label: 'Tabique' },
           { value: 'albanileria', label: 'Albañilería' },
         ],
       },
       {
-        key: 'kind', value: w.kind, choices: [
+        key: 'kind', value: w.kind, show: (v) => !resized(v), choices: [
           { value: 'full', label: 'Completa' },
           { value: 'half', label: 'Media altura' },
         ],
       },
     ],
     info: (v) => {
-      const holes = M.attachedTo(w.id).filter((o) => o.kind).reduce((s, o) => s + M.openW(o) * Math.min(M.openH(o), v.height), 0);
+      if (problem) return `<span class="warn">${problem}</span>`;
+      const holes = selOf(v).walls.flatMap(M.attachedTo).filter((o) => o.kind).reduce((s, o) => s + M.openW(o) * Math.min(M.openH(o), v.height), 0);
       const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, v.len * v.height - holes)) : '—';
       return `Superficie (una cara): <b>${a}</b>`;
     },
+    valid: (v) => !problem && !(resized(v) && fixedEnd(v) === null),
     onChange: (v, api) => {
       // Si cambia el tipo y no se escribió un grosor a mano, se usa el estándar del tipo nuevo.
       if (v.touched.has('type') && !v.touched.has('thick') && w.thick == null) api.setField('thick', M.stdThick(v.type));
       if (v.touched.has('kind') && !v.touched.has('height') && w.height == null) {
         api.setField('height', v.kind === 'half' ? settings.halfHeight : settings.wallHeight);
       }
+      putState(state);
+      rebuild();
+      if (v.part !== part) { part = v.part; v.len = opts[part].len; api.setField('len', v.len); }
+      const sel = selOf(v);
+      ui.selected = sel.walls;
+      ui.anchor = null;
+      problem = '';
+      shift = false;
+      if (resized(v)) {
+        can = movable(sel);
+        if (isFixed(sel)) problem = 'Pared fijada: suéltala con el Candado para cambiar su largo';
+        else if (!can[0] && !can[1]) problem = 'Sus dos esquinas están sujetas por paredes fijadas';
+        else if (fixedEnd(v) !== null) {
+          ui.anchor = sel.ends[fixedEnd(v)];
+          shift = canChooseShift(sel, fixedEnd(v));
+          problem = applyLength(sel, fixedEnd(v), v.len, shift && v.near === 'whole') || '';
+          if (problem) putState(state);
+        }
+      }
+      render(ui); // se ve cómo queda antes de aceptar
     },
+    onClose: () => { putState(state); rebuild(); ui.selected = null; ui.anchor = null; },
     onOk: (v) => {
-      const cur = M.doc.walls[w.id];
-      ui.selected = null;
-      if (!cur) return redraw();
-      const resize = v.touched.has('len') && v.len !== visible;
-      if (resize && !M.movableEnd(cur)) { toast('Pared fijada: suéltala con el Candado para cambiar su largo'); toolHint(); return redraw(); }
+      const sel = selOf(v);
+      if (!sel.walls.every((id) => M.doc.walls[id])) return redraw();
       M.checkpoint();
-      if (v.touched.has('type')) cur.type = v.type;
-      if (v.touched.has('kind')) cur.kind = v.kind;
-      if (v.touched.has('thick')) cur.thick = v.thick;
-      if (v.touched.has('height')) cur.height = v.height;
-      if (resize) M.setWallLength(cur, cur.len + v.len - visible);
+      if (resized(v)) applyLength(sel, fixedEnd(v), v.len, shift && v.near === 'whole');
+      for (const id of sel.walls) {
+        const cur = M.doc.walls[id];
+        if (v.touched.has('type')) cur.type = v.type;
+        if (v.touched.has('kind')) cur.kind = v.kind;
+        if (v.touched.has('thick')) cur.thick = v.thick;
+        if (v.touched.has('height')) cur.height = v.height;
+      }
       toolHint();
       changed();
     },
-    onCancel: () => { ui.selected = null; toolHint(); redraw(); },
+    onCancel: () => { toolHint(); M.saveLocal(); redraw(); },
   });
   setHint(`Pared de ${typeName(w.type)}`);
 }
-
 // ---------------- Medidas estándar ----------------
 function openStandards() {
   const F = (key, label, group) => ({ key, label, unit: 'cm', value: settings[key], min: 1, max: 10000, group });
@@ -825,7 +913,7 @@ function openOpeningPanel(o) {
   });
 }
 
-// ---------------- Wincha ----------------
+// ---------------- Flexómetro (huincha) ----------------
 const tapeTool = {
   down() {}, move() {}, cancelGesture() {},
   up(sp, wp) {
@@ -839,7 +927,7 @@ const tapeTool = {
     const done = () => { ui.preview = null; };
     setHint('Escribe la distancia desde la esquina marcada');
     openMeasureDialog({
-      title: 'Wincha',
+      title: 'Flexómetro',
       fields: [{ key: 'd', label: 'Distancia', unit: 'cm', min: 1, max: Math.round(face.len * 10) / 10 }],
       segments: [{ key: 'end', label: 'Medir desde la esquina', value: String(near), choices: corners }],
       onChange: (v) => {
@@ -855,7 +943,7 @@ const tapeTool = {
         M.checkpoint();
         M.addMark(markOn(face, Number(v.end), v.d));
         changed();
-        setHint('Marca lista: elige Puerta, Ventana o Vano y toca la marca');
+        setHint('Marca lista: elige Pared, Puerta, Ventana o Vano y toca la marca');
       },
       onCancel: () => { done(); toolHint(); redraw(); },
     });

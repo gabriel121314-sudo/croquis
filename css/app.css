@@ -79,6 +79,7 @@ html, body {
 /* Candado: pared fijada */
 .lock-body { fill: #111; stroke: #111; }
 .lock-arc { fill: none; stroke: #111; }
+.anchor-dot { fill: #fff; stroke: #111; }
 /* Con la herramienta Candado todo se ve azul y lo fijado, negro */
 .lock-mode .wall-outline, .lock-mode .op-line, .lock-mode .op-thin, .lock-mode .op-dash { stroke: #4a90e2; }
 .lock-mode .wall-label { fill: #4a90e2; }
@@ -275,6 +276,7 @@ html, body {
 .btn.danger { background: #fdecea; color: #b3261e; }
 .info { background: #e8f1fd; border-radius: 10px; padding: 8px 12px; font-size: 15px; color: #123; }
 .info b { font-size: 18px; }
+.info .warn { color: #b3261e; font-weight: 700; }
 .seg-label { font-size: 13px; color: #444; margin: 0 2px -3px; }
 
 /* Diálogo ancho (medidas estándar): campos a la izquierda, teclado a la derecha */
