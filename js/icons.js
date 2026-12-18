@@ -6,6 +6,8 @@ export const ICONS = {
   hand: wrap('<path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V10"/><path d="M11 10V4a1.5 1.5 0 0 1 3 0v6"/><path d="M14 10V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a7 7 0 0 1-5.6-2.8L3.6 14.6a1.6 1.6 0 0 1 2.5-2L8 15V11"/>'),
   wall: wrap('<rect x="2.5" y="9.5" width="19" height="5" fill="currentColor" stroke="none"/><path d="M2.5 6v12M21.5 6v12" stroke-width="1.6"/>'),
   eraser: wrap('<path d="M7 21 3 17a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4.6 4.6a2 2 0 0 1 0 2.8L11 21Z"/><path d="M8.5 9.5 15 16"/><path d="M11 21h10"/>'),
+  half: wrap('<rect x="2.5" y="10" width="19" height="5" stroke-width="1.8" fill="currentColor" fill-opacity=".35"/><path d="M2.5 6v13M21.5 6v13" stroke-width="1.6"/><path d="M6 6h12" stroke-dasharray="2 2" stroke-width="1.4"/>'),
+  text: wrap('<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>', 'stroke-width="2.4"'),
   room: wrap('<rect x="3" y="4" width="18" height="16" stroke-width="3.2"/><path d="M8 12h8M12 8v8" stroke-width="1.4"/>'),
   typeTab: wrap('<rect x="2" y="8" width="20" height="8" stroke-width="2"/>'),
   typeAlb: wrap('<rect x="2" y="7" width="20" height="10" stroke-width="2"/><path d="M5 17l7-10M10 17l7-10M15 17l5-7.2M2 11.3 5 7" stroke-width="1.4"/>'),

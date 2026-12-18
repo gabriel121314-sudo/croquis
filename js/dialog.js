@@ -81,7 +81,7 @@ export function openMeasureDialog(cfg) {
       ${[7, 8, 9, 4, 5, 6, 1, 2, 3].map((k) => `<button class="key" data-key="${k}">${k}</button>`).join('')}
       <button class="key" data-key=",">,</button>
       <button class="key" data-key="0">0</button>
-      <button class="key" data-key="back" aria-label="Borrar">${ICONS.backspace.replace('<svg', '<svg width="30" height="30"')}</button>
+      <button class="key" data-key="back" aria-label="Borrar">${ICONS.backspace}</button>
     </div>
     <div class="row">
       <button class="btn cancel" data-act="cancel">Cancelar</button>
@@ -166,6 +166,54 @@ export function openMeasureDialog(cfg) {
   el.scrollTop = 0;
   cfg.onChange?.(vals(), api);
   draw();
+}
+
+/**
+ * Diálogo de texto (usa el teclado del sistema).
+ * cfg = { title, note?, value?, chips?: string[], okLabel?, onOk(text), onCancel?(), onDelete?() }
+ */
+export function openTextDialog(cfg) {
+  closeDialog(false);
+  current = { cfg, st: {} };
+  const chips = cfg.chips || [];
+  el.classList.remove('wide');
+  el.innerHTML = `<h2>${cfg.title}</h2>
+    ${cfg.note ? `<p class="note">${cfg.note}</p>` : ''}
+    <input id="dlg-text" class="text-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="60">
+    ${chips.length ? `<div class="chips-wrap">${chips.map((c) => `<button class="chip" data-chip="${c}">${c}</button>`).join('')}</div>` : ''}
+    <div class="row">
+      <button class="btn cancel" data-act="cancel">${cfg.cancelLabel || 'Cancelar'}</button>
+      <button class="btn ok" data-act="ok">${cfg.okLabel || 'OK'}</button>
+    </div>
+    ${cfg.onDelete ? '<button class="btn danger" data-act="delete">Borrar texto</button>' : ''}`;
+  const input = el.querySelector('#dlg-text');
+  input.value = cfg.value || '';
+
+  const ok = () => {
+    const text = input.value.trim();
+    closeDialog(false);
+    cfg.onOk(text);
+  };
+  function onClick(e) {
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.dataset.chip) { input.value = t.dataset.chip; input.focus(); return; }
+    if (t.dataset.act === 'ok') return ok();
+    if (t.dataset.act === 'cancel') return closeDialog(true);
+    if (t.dataset.act === 'delete') { closeDialog(false); cfg.onDelete(); }
+  }
+  function onKey(e) {
+    if (e.key === 'Enter') { e.preventDefault(); ok(); }
+    else if (e.key === 'Escape') closeDialog(true);
+  }
+  current.cleanup = () => {
+    el.removeEventListener('click', onClick);
+    input.removeEventListener('keydown', onKey);
+  };
+  el.addEventListener('click', onClick);
+  input.addEventListener('keydown', onKey);
+  el.hidden = false;
+  setTimeout(() => { input.focus(); input.select(); }, 50);
 }
 
 export function closeDialog(cancelled) {

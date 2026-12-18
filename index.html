@@ -19,8 +19,14 @@
         <rect width="5" height="5" fill="#fff"/>
         <line x1="0" y1="0" x2="0" y2="5" stroke="#7a7a7a" stroke-width="0.9"/>
       </pattern>
+      <!-- Rayado de albañilería a media altura (fondo gris) -->
+      <pattern id="hatch-half" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)">
+        <rect width="5" height="5" fill="#d4d4d4"/>
+        <line x1="0" y1="0" x2="0" y2="5" stroke="#6a6a6a" stroke-width="0.9"/>
+      </pattern>
     </defs>
     <g id="world">
+      <g id="layer-rooms"></g>
       <!-- Contorno primero y relleno encima: así las uniones entre paredes quedan limpias -->
       <g id="layer-outline"></g>
       <g id="layer-fill"></g>

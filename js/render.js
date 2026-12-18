@@ -2,9 +2,13 @@
 import { doc, degree } from './model.js';
 import { view } from './view.js';
 import { sub, add, mul, norm, deg } from './geom.js';
-import { fmtLen } from './format.js';
+import { fmtLen, fmtArea } from './format.js';
 import { rebuild } from './topology.js';
+import { roomFaces, roomCenter } from './rooms.js';
 
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const layerRooms = document.getElementById('layer-rooms');
 const layerOutline = document.getElementById('layer-outline');
 const layerFill = document.getElementById('layer-fill');
 const layerLabels = document.getElementById('layer-labels');
@@ -51,28 +55,51 @@ function upNormal(A, B) {
 export function render(ui = {}) {
   const G = rebuild();
   const fs = labelSize();
-  let outline = '', fill = '', labels = '', overlay = '';
+  let rooms = '', outline = '', fill = '', labels = '', overlay = '';
+
+  // Habitaciones: nombre arriba y área de piso al centro
+  for (const { room, face } of roomFaces()) {
+    if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.poly)}"/>`;
+    const c = roomCenter(face.poly);
+    labels += `<text class="room-area" x="${f(c.x)}" y="${f(c.y)}" font-size="${f(fs)}" stroke-width="${f(fs * 0.3)}"
+      text-anchor="middle" dominant-baseline="central">${fmtArea(face.area)}</text>`;
+    const nm = room.name || 'Sin nombre';
+    labels += `<text class="room-name ${room.name ? '' : 'empty'}" x="${f(c.x)}" y="${f(c.y - fs * 1.3)}" font-size="${f(fs * 1.2)}"
+      stroke-width="${f(fs * 0.3)}" text-anchor="middle" dominant-baseline="central">${esc(nm)}</text>`;
+  }
+
+  // Textos libres
+  for (const t of Object.values(doc.texts)) {
+    const cls = 'free-text' + (ui.eraseTarget === t.id ? ' erase-target' : '');
+    labels += `<text class="${cls}" x="${f(t.x)}" y="${f(t.y)}" font-size="${f(fs * 1.1)}" stroke-width="${f(fs * 0.3)}"
+      text-anchor="middle" dominant-baseline="central">${esc(t.text)}</text>`;
+  }
 
   for (const id in G.geo) {
     const g = G.geo[id];
     const w = g.w;
     const p = pts(g.poly);
-    let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab');
+    let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab') + (w.kind === 'half' ? ' half' : '');
     if (ui.eraseTarget === w.id) cls += ' erase-target';
     if (ui.selected === w.id) cls += ' selected';
     outline += `<polygon class="wall-outline" points="${p}"/>`;
     fill += `<polygon class="${cls}" points="${p}"/>`;
 
-    // Largo: del lado de la habitación (dentro), o arriba si la pared está suelta.
+    // Largo: dentro de la habitación; a ambos lados si separa dos espacios; arriba si está suelta.
     const gap = fs * 0.8;
-    let nrm, off;
-    if (g.roomSide !== 0) { nrm = mul(g.n, g.roomSide); off = gap; }
-    else { nrm = upNormal(g.A, g.B); off = g.t / 2 + gap; }
-    labels += textAt(g.A, g.B, nrm, off, fmtLen(w.len), 'wall-label', fs);
+    const txt = fmtLen(w.len);
+    if (g.roomSide !== 0) {
+      labels += textAt(g.A, g.B, mul(g.n, g.roomSide), gap, txt, 'wall-label', fs);
+    } else if (g.shared) {
+      labels += textAt(g.A, g.B, g.n, g.o2 + gap, txt, 'wall-label', fs);
+      labels += textAt(g.A, g.B, mul(g.n, -1), -g.o1 + gap, txt, 'wall-label', fs);
+    } else {
+      labels += textAt(g.A, g.B, upNormal(g.A, g.B), g.t / 2 + gap, txt, 'wall-label', fs);
+    }
   }
 
   // Extremos libres: se puede seguir dibujando desde ahí.
-  if (ui.tool === 'wall') {
+  if (ui.tool === 'wall' || ui.tool === 'half') {
     const r = px(11);
     for (const n of Object.values(doc.nodes)) {
       if (degree(n.id) === 1) {
@@ -101,6 +128,7 @@ export function render(ui = {}) {
     overlay += `<circle class="start-mark" cx="${f(pv.start.x)}" cy="${f(pv.start.y)}" r="${f(px(8))}"/>`;
   }
 
+  layerRooms.innerHTML = rooms;
   layerOutline.innerHTML = outline;
   layerFill.innerHTML = fill;
   layerLabels.innerHTML = labels;

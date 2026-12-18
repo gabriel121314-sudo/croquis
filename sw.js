@@ -1,7 +1,7 @@
 // Service worker: la app funciona sin internet una vez cargada.
 // Estrategia: intenta la red (con tiempo límite) para tener siempre la última versión;
 // si no hay red o tarda demasiado, usa la copia guardada.
-const CACHE = 'croquis-v2';
+const CACHE = 'croquis-v3';
 const ASSETS = [
   './',
   'index.html',
@@ -14,6 +14,7 @@ const ASSETS = [
   'js/view.js',
   'js/render.js',
   'js/topology.js',
+  'js/rooms.js',
   'js/toolbar.js',
   'js/icons.js',
   'js/dialog.js',

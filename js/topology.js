@@ -10,7 +10,7 @@ import { sub, add, mul, norm, cross, dist } from './geom.js';
 /** Resultado del último cálculo (se rehace en cada dibujo). */
 export let G = { star: {}, faces: [], faceOf: new Map(), geo: {} };
 
-const hkey = (wallId, fromNode) => wallId + '>' + fromNode;
+export const hkey = (wallId, fromNode) => wallId + '>' + fromNode;
 
 export function rebuild() {
   const star = {};
@@ -48,7 +48,11 @@ export function rebuild() {
         area += p.x * q.y - q.x * p.y;
       }
       area /= 2;
-      faces.push({ hs, area, inner: area > 1 });
+      faces.push({
+        hs, area, inner: area > 1,
+        keys: hs.map((e) => hkey(e.w.id, e.from)),
+        poly: hs.map((e) => doc.nodes[e.from]),
+      });
     }
   }
 
@@ -67,7 +71,9 @@ export function rebuild() {
     if (li && !ri) { o1 = -t; o2 = 0; roomSide = 1; }
     else if (ri && !li) { o1 = 0; o2 = t; roomSide = -1; }
     else { o1 = -t / 2; o2 = t / 2; }
-    geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, len: dist(A, B) };
+    // Pared entre dos espacios distintos (no una pared suelta dentro de uno solo)
+    const shared = li && ri && left !== right;
+    geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, shared, len: dist(A, B) };
   }
 
   G = { star, faces, faceOf, geo };
