@@ -11,6 +11,7 @@ export const ICONS = {
   window: wrap('<path d="M2 12h3M19 12h3" stroke-width="5" stroke-linecap="butt"/><rect x="5" y="9.5" width="14" height="5" stroke-width="1.4"/><path d="M5 12h14" stroke-width="1.4"/>'),
   vano: wrap('<path d="M2 12h4M18 12h4" stroke-width="5" stroke-linecap="butt"/><path d="M7.5 12h9" stroke-dasharray="2 2.2" stroke-width="1.6"/>'),
   tape: wrap('<path d="M4 15V9.5A5.5 5.5 0 0 1 9.5 4h1A5.5 5.5 0 0 1 16 9.5V15Z"/><circle cx="10" cy="9.8" r="2.2"/><path d="M4 15h17v4" /><path d="M8 15v3M12 15v2M16 15v3" stroke-width="1.5"/>'),
+  rotate: wrap('<rect x="3" y="12" width="12" height="8" stroke-width="2"/><path d="M9 7a7 7 0 0 1 11 5.5"/><path d="m17 10.5 3 3 2.5-3.4"/>'),
   lock: wrap('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/><path d="M12 15v2"/>'),
   text: wrap('<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>', 'stroke-width="2.4"'),
   room: wrap('<rect x="3" y="4" width="18" height="16" stroke-width="3.2"/><path d="M8 12h8M12 8v8" stroke-width="1.4"/>'),

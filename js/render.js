@@ -104,10 +104,10 @@ export function render(ui = {}) {
 
   // Habitaciones: nombre arriba y área de piso al centro
   for (const { room, face } of roomFaces()) {
-    if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.poly)}"/>`;
-    const c = roomCenter(face.poly);
+    if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.clear)}"/>`;
+    const c = roomCenter(face.clear);
     labels += `<text class="room-area" x="${f(c.x)}" y="${f(c.y)}" font-size="${f(fs)}" stroke-width="${f(fs * 0.3)}"
-      text-anchor="middle" dominant-baseline="central">${fmtArea(face.area)}</text>`;
+      text-anchor="middle" dominant-baseline="central">${fmtArea(face.floor)}</text>`;
     const nm = room.name || 'Sin nombre';
     labels += `<text class="room-name ${room.name ? '' : 'empty'}" x="${f(c.x)}" y="${f(c.y - fs * 1.3)}" font-size="${f(fs * 1.2)}"
       stroke-width="${f(fs * 0.3)}" text-anchor="middle" dominant-baseline="central">${esc(nm)}</text>`;
@@ -138,7 +138,7 @@ export function render(ui = {}) {
     const u = norm(sub(B, A)), n = { x: -u.y, y: u.x };
     if (!showRun(G, r, A, B, n)) continue;
     const off = Math.max(...r.hs.map((h) => (h.from === h.w.a ? G.geo[h.w.id].o2 : -G.geo[h.w.id].o1)));
-    labels += textAt(A, B, n, off + gap, fmtLen(r.len), 'wall-label' + (r.fixed ? ' fixed' : ''), fs, r.fixed);
+    labels += textAt(add(A, mul(u, r.r0)), add(B, mul(u, -r.r1)), n, off + gap, fmtLen(r.len), 'wall-label' + (r.fixed ? ' fixed' : ''), fs, r.fixed);
   }
 
   // Puertas, ventanas y vanos (el que se está editando se ve con los cambios)
@@ -161,13 +161,11 @@ export function render(ui = {}) {
       <circle class="mark-dot" cx="${f(P.x)}" cy="${f(P.y)}" r="${f(px(5))}"/>
       ${textAt(add(P, mul(g.u, -0.5)), add(P, mul(g.u, 0.5)), mul(g.n, m.side), off + fs * 2, fmtLen(m.d), 'mark-label', fs)}</g>`;
   }
-  // Extremos libres: se puede seguir dibujando desde ahí.
+  // Esquinas: puntos de referencia fáciles de tocar. Los extremos libres se ven más grandes.
   if (ui.tool === 'wall' || ui.tool === 'half') {
-    const r = px(11);
     for (const n of Object.values(doc.nodes)) {
-      if (degree(n.id) === 1) {
-        overlay += `<circle class="endpoint" cx="${f(n.x)}" cy="${f(n.y)}" r="${f(r)}" stroke-width="${f(px(3))}"/>`;
-      }
+      const c = G.center[n.id] || n, free = degree(n.id) === 1, on = ui.preview?.snap?.includes(n.id);
+      overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : free ? 11 : 8))}" stroke-width="${f(px(on ? 4 : free ? 3 : 2.5))}"/>`;
     }
   }
 

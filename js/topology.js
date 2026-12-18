@@ -3,12 +3,14 @@
 //
 // Regla: la línea entre esquinas es la cara INTERIOR. Si una pared tiene una
 // habitación a un solo lado, el grosor se dibuja hacia el otro lado (afuera).
-// Si no tiene habitación (suelta) o tiene a ambos lados, el grosor va centrado.
+// Si no tiene habitación (suelta) o divide un espacio en dos, el grosor va centrado.
+// El lado se recuerda en la pared (off: -1, 0, 1) para que nada se corra cuando después
+// se arma o se borra otra habitación al lado.
 import { doc, wallList, wallThick } from './model.js';
 import { sub, add, mul, norm, cross, dist } from './geom.js';
 
 /** Resultado del último cálculo (se rehace en cada dibujo). */
-export let G = { star: {}, faces: [], faceOf: new Map(), geo: {}, runs: [], runOf: new Map() };
+export let G = { star: {}, faces: [], faceOf: new Map(), geo: {}, runs: [], runOf: new Map(), center: {} };
 
 export const hkey = (wallId, fromNode) => wallId + '>' + fromNode;
 
@@ -68,22 +70,82 @@ export function rebuild() {
     const right = faces[faceOf.get(hkey(w.id, w.b))];
     const li = !!left?.inner, ri = !!right?.inner;
     let o1, o2, roomSide = 0;
-    if (li && !ri) { o1 = -t; o2 = 0; roomSide = 1; }
-    else if (ri && !li) { o1 = 0; o2 = t; roomSide = -1; }
+    if (li && !ri) roomSide = 1;
+    else if (ri && !li) roomSide = -1;
+    if (w.off == null && (li || ri)) w.off = -roomSide;
+    if (w.off === -1) { o1 = -t; o2 = 0; }
+    else if (w.off === 1) { o1 = 0; o2 = t; }
     else { o1 = -t / 2; o2 = t / 2; }
     // Pared entre dos espacios distintos (no una pared suelta dentro de uno solo)
     const shared = li && ri && left !== right;
     geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, shared, len: dist(A, B) };
   }
 
-  G = { star, faces, faceOf, geo, ...faceRuns(star, faces, faceOf) };
+  G = { star, faces, faceOf, geo, ...faceRuns(star, faces, faceOf, geo), center: {} };
+  for (const f of faces) if (f.inner) { f.clear = clearPoly(f, geo); f.floor = polyArea(f.clear); }
   for (const id in geo) {
     const g = geo[id];
     const ea = endPoints(g, g.w.a);
     const eb = endPoints(g, g.w.b);
     g.poly = [ea.R, eb.L, eb.R, ea.L];
+    (G.center[g.w.a] ||= []).push(ea.L, ea.R);
+    (G.center[g.w.b] ||= []).push(eb.L, eb.R);
+  }
+  // Punto medio de cada esquina (centro del encuentro de las paredes)
+  for (const n in G.center) {
+    const c = G.center[n];
+    G.center[n] = { x: c.reduce((s, p) => s + p.x, 0) / c.length, y: c.reduce((s, p) => s + p.y, 0) / c.length };
   }
   return G;
+}
+
+const polyArea = (P) => P.reduce((s, p, i) => s + cross(p, P[(i + 1) % P.length]), 0) / 2;
+
+/** Cara visible de una media-pared, del lado de su espacio: normal y distancia a la línea de esquinas. */
+function faceLine(h, geo) {
+  const g = geo[h.w.id], fwd = h.from === h.w.a;
+  const u = fwd ? g.u : mul(g.u, -1);
+  return { u, n: { x: -u.y, y: u.x }, off: fwd ? g.o2 : -g.o1 };
+}
+
+/** Distancia, a lo largo de la cara h, entre la esquina y el cruce con la cara k (0 si son paralelas). */
+function cornerShift(h, k, geo) {
+  const H = faceLine(h, geo), K = faceLine(k, geo);
+  const den = cross(H.u, K.u);
+  if (Math.abs(den) < 0.05) return 0;
+  return cross(sub(mul(K.n, K.off), mul(H.n, H.off)), K.u) / den;
+}
+
+/** Contorno interior real de un espacio (descuenta el grosor; ignora paredes sueltas). */
+function clearPoly(face, geo) {
+  let hs = [...face.hs];
+  for (let i = 0; i < hs.length && hs.length > 2;) {
+    const j = (i + 1) % hs.length;
+    if (hs[i].w === hs[j].w) { hs = hs.filter((_, k) => k !== i && k !== j); i = 0; } else i++;
+  }
+  const out = [];
+  hs.forEach((h, i) => {
+    const prev = hs[(i - 1 + hs.length) % hs.length];
+    const N = doc.nodes[h.from], H = faceLine(h, geo), K = faceLine(prev, geo);
+    if (Math.abs(cross(H.u, K.u)) < 0.05) {
+      out.push(add(N, mul(K.n, K.off)));
+      if (Math.abs(H.off - K.off) > 0.01) out.push(add(N, mul(H.n, H.off)));
+    } else out.push(add(N, add(mul(H.n, H.off), mul(H.u, cornerShift(h, prev, geo)))));
+  });
+  return out;
+}
+
+/** Cuánto ocupan las paredes de una esquina en la dirección dir (cm desde la esquina). */
+export function bodyAt(nodeId, dir) {
+  const list = G.star[nodeId] || [];
+  if (list.length < 2) return 0;
+  return Math.max(0, ...list.map((e) => bodyAcross(G.geo[e.w.id], dir)));
+}
+/** Cuánto ocupa una pared en la dirección dir, desde su línea de esquinas. */
+export function bodyAcross(g, dir) {
+  const c = dir.x * g.n.x + dir.y * g.n.y;
+  if (Math.abs(c) < 0.3) return 0;
+  return c > 0 ? g.o2 / c : g.o1 / c;
 }
 
 /** La media-pared k sigue derecho a h y es la misma pared (cortada por otra en ese punto). */
@@ -97,9 +159,10 @@ function continues(star, h, k) {
  * Agrupa las medias-paredes de cada cara en tramos con medida propia. Una pared cortada
  * por otra queda separada solo por el lado del corte; por el lado sin corte es un tramo
  * único con el largo completo.
- * Tramo: { hs, face, inner, len, cut, loose, fixed }
+ * Tramo: { hs, face, inner, len, cut, loose, fixed, r0, r1 }
+ * len es la medida REAL de la cara; r0 y r1, lo que tapan otras paredes en cada punta.
  */
-function faceRuns(star, faces, faceOf) {
+function faceRuns(star, faces, faceOf, geo) {
   const runs = [], runOf = new Map();
   const chained = (h) => star[h.to].some((k) => continues(star, h, k));
   for (const face of faces) {
@@ -110,15 +173,26 @@ function faceRuns(star, faces, faceOf) {
       const h = face.hs[(start + i) % n];
       const prev = i ? face.hs[(start + i - 1) % n] : null;
       if (prev && continues(star, prev, h)) runs[runs.length - 1].hs.push(h);
-      else runs.push({ hs: [h], face, inner: face.inner });
+      else runs.push({ hs: [h], face, inner: face.inner, prev: face.hs[(start + i - 1 + n) % n] });
+      runs[runs.length - 1].next = face.hs[(start + i + 1) % n];
     }
   }
   for (const r of runs) {
     const first = r.hs[0], last = r.hs[r.hs.length - 1];
-    r.len = Math.round(r.hs.reduce((s, h) => s + h.w.len, 0) * 10) / 10;
     r.fixed = r.hs.every((h) => h.w.fixed);
     r.loose = r.hs.every((h) => faceOf.get(hkey(h.w.id, h.w.a)) === faceOf.get(hkey(h.w.id, h.w.b)));
     r.cut = chained(last) || chained({ w: first.w, from: first.to, to: first.from, ang: first.ang + Math.PI });
+    // Una esquina simple de paredes sueltas no descuenta: ahí vale lo que se escribió.
+    const hidden = (node, h, k, sign) => {
+      if (h.w === k.w) return 0;
+      const real = r.inner && !r.loose;
+      if (!real && star[node].length < 3) return 0;
+      const s = sign * cornerShift(h, k, geo);
+      return real ? s : Math.max(0, s);
+    };
+    r.r0 = hidden(first.from, first, r.prev, 1);
+    r.r1 = hidden(last.to, last, r.next, -1);
+    r.len = Math.round((r.hs.reduce((s, h) => s + h.w.len, 0) - r.r0 - r.r1) * 10) / 10;
     for (const h of r.hs) runOf.set(hkey(h.w.id, h.from), r);
   }
   return { runs, runOf };

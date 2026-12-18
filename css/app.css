@@ -59,7 +59,8 @@ html, body {
 .preview-line { stroke: var(--accent); fill: none; stroke-linecap: round; }
 .preview-wall { fill: var(--accent); opacity: .55; }
 .preview-label { fill: var(--accent); font-weight: 700; paint-order: stroke; stroke: #fff; }
-.endpoint { fill: #fff; stroke: var(--accent); }
+.endpoint { fill: #fff; fill-opacity: .85; stroke: var(--accent); }
+.endpoint.on { fill: var(--bar-active); stroke: #b27d00; }
 .start-mark { fill: var(--accent); }
 
 /* Puertas, ventanas y vanos */

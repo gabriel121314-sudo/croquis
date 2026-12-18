@@ -17,6 +17,29 @@ export function span(o) {
   return [s, s + w];
 }
 
+/** Lo que tapan otras paredes en cada punta de una pared: [en a, en b]. */
+export function ends(wallId) {
+  const w = G.geo[wallId].w, out = [0, 0];
+  for (const n of [w.a, w.b]) {
+    const r = G.runOf.get(hkey(wallId, n));
+    const fwd = n === w.a;
+    if (r.hs[0].w === w) out[fwd ? 0 : 1] = Math.max(out[fwd ? 0 : 1], r.r0);
+    if (r.hs[r.hs.length - 1].w === w) out[fwd ? 1 : 0] = Math.max(out[fwd ? 1 : 0], r.r1);
+  }
+  return out;
+}
+
+/** Medida real de una pared sola, del lado que se toca si se puede. */
+export function wallLen(w, wp) {
+  const runs = [G.runOf.get(hkey(w.id, w.a)), G.runOf.get(hkey(w.id, w.b))];
+  if (wp && sideOf(G.geo[w.id], wp) < 0) runs.reverse();
+  const own = runs.filter((r) => r.hs.length === 1);
+  const r = own.find((x) => x.inner) || own[0];
+  if (r) return r.len;
+  const [a, b] = ends(w.id);
+  return Math.round((w.len - a - b) * 10) / 10;
+}
+
 /** Espacios libres de una pared: [[inicio, fin], ...] sin contar el elemento `exceptId`. */
 function gaps(wallId, exceptId) {
   const used = Object.values(doc.openings)
@@ -24,9 +47,10 @@ function gaps(wallId, exceptId) {
     .map(span)
     .sort((p, q) => p[0] - q[0]);
   const out = [];
-  let from = 0;
+  const [a, b] = ends(wallId);
+  let from = a;
   for (const [s, e] of used) { out.push([from, s]); from = Math.max(from, e); }
-  out.push([from, G.geo[wallId].len]);
+  out.push([from, G.geo[wallId].len - b]);
   return out;
 }
 
@@ -122,12 +146,15 @@ export function runFor(wall, wp) {
   const [mine, other] = sideOf(G.geo[wall.id], wp) > 0 ? [plus, minus] : [minus, plus];
   const run = !mine.inner && other.inner ? other : mine;
   const A = doc.nodes[run.hs[0].from], B = doc.nodes[run.hs[run.hs.length - 1].to];
-  return { run, ends: [{ x: A.x, y: A.y }, { x: B.x, y: B.y }], len: dist(A, B) };
+  // Las puntas son las esquinas que se ven (donde apoya la wincha), no el centro de la otra pared
+  const L = dist(A, B), ux = (B.x - A.x) / L, uy = (B.y - A.y) / L;
+  const pt = (d) => ({ x: A.x + ux * d, y: A.y + uy * d });
+  return { run, full: L, ends: [pt(run.r0), pt(L - run.r1)], len: L - run.r0 - run.r1 };
 }
 
 /** Marca a `d` cm del extremo `end` (0 o 1) de una cara. */
-export function markOn({ run, len }, end, d) {
-  const pos = end === 0 ? d : len - d;
+export function markOn({ run, full }, end, d) {
+  const pos = end === 0 ? run.r0 + d : full - run.r1 - d;
   const fwd = end === 0 ? 1 : -1;
   let acc = 0;
   for (let i = 0; i < run.hs.length; i++) {

@@ -2,10 +2,10 @@
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
-import { G, hkey, wallAt, rebuild } from './topology.js';
+import { G, hkey, wallAt, rebuild, bodyAt, bodyAcross } from './topology.js';
 import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
 import { detachRoom, movingNodes, isRoomFixed } from './move.js';
-import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, local } from './openings.js';
+import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, local, wallLen } from './openings.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
 import { openMeasureDialog, openTextDialog, isDialogOpen } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
@@ -21,7 +21,7 @@ const ROOM_NAMES = ['Living', 'Comedor', 'Cocina', 'Dormitorio', 'Baño', 'Pasil
 
 // ---------------- Estado de la interfaz ----------------
 const ui = {
-  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'lock' | null (mover)
+  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'rotate' | 'lock' | null (mover)
   preview: null,
   eraseTarget: null,
   selected: null,      // pared con su panel abierto
@@ -111,6 +111,7 @@ function setupToolbar() {
       { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
       { id: 'tape', label: 'Wincha', icon: 'tape', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
+      { id: 'rotate', label: 'Girar 90°', icon: 'rotate', kind: 'tool' },
       { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
     ],
     topItems: [
@@ -133,7 +134,7 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
-  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'text', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
+  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'text', 'rotate', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
   const alb = prefs.wallType === 'albanileria';
@@ -156,10 +157,11 @@ function toolHint() {
     const pre = ui.tool === 'half' ? 'Media altura: ' : '';
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
-      : 'toca o arrastra desde el inicio hasta el final. Toca un extremo libre (○) para seguir.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
+      : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
   } else if (ui.tool === 'erase') setHint('Toca lo que quieres borrar');
   else if (NAMES[ui.tool]) setHint(`${NAMES[ui.tool]}: toca la pared donde va, o una marca de la wincha`);
   else if (ui.tool === 'tape') setHint('Toca la pared, cerca de la esquina desde donde quieres medir');
+  else if (ui.tool === 'rotate') setHint('Toca dentro de una habitación para girarla 90°');
   else if (ui.tool === 'lock') setHint('Toca una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
   else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto, o arrastra uno para moverlo');
   else setHint('Arrastra una habitación o un texto para moverlo. Deja el dedo apretado para editar.');
@@ -197,11 +199,12 @@ function fitAll() {
 
 // ---------------- Búsquedas ----------------
 const TOUCH_PX = 28; // radio de toque generoso para el dedo
+const CORNER_PX = 42; // las esquinas atraen el dedo desde más lejos
 
-function findNode(wp, maxPx = TOUCH_PX) {
+function findNode(wp, maxPx = CORNER_PX) {
   let best = null, bd = px(maxPx);
   for (const n of Object.values(M.doc.nodes)) {
-    const d = dist(n, wp);
+    const d = Math.min(dist(n, wp), dist(G.center[n.id] || n, wp));
     if (d < bd) { bd = d; best = n; }
   }
   return best;
@@ -223,32 +226,66 @@ const newWallThick = () => M.stdThick(prefs.wallType);
 
 const CLOSE_CM = 10; // cierre automático: a 10 cm o menos se une a la esquina existente
 
-/** Esquina para el final de una pared nueva: la existente si está a ≤10 cm, o una nueva. */
-function endNodeAt(e, startId) {
-  let best = null, bd = CLOSE_CM + 1e-6;
+/** Cuánto tapa, en la dirección dir, lo que ya hay en el punto de inicio de una pared. */
+function startBody(p, dir) {
+  if (p.startNode) return bodyAt(p.startNode, dir);
+  return p.startWall ? bodyAcross(G.geo[p.startWall], dir) : 0;
+}
+
+/**
+ * Agrega una pared cuya medida visible es len. Si llega a una esquina o a otra pared
+ * (a 10 cm o menos de su cara), se une a ella.
+ */
+function placeWall(start, a, startExt, dir, len, opts) {
+  const back = mul(dir, -1);
+  const e = add(start, mul(dir, len + startExt));
+  let best = null, bd = CLOSE_CM + 1e-6, endExt = 0;
   for (const n of Object.values(M.doc.nodes)) {
-    if (n.id === startId) continue;
-    const d = dist(n, e);
-    if (d <= bd) { bd = d; best = n; }
+    if (n.id === a || M.wallsAt(a).some((w) => w.a === n.id || w.b === n.id)) continue;
+    const ext = bodyAt(n.id, back);
+    const d = dist(n, add(e, mul(dir, ext)));
+    if (d <= bd) { bd = d; best = n.id; endExt = ext; }
   }
-  // No duplicar una pared que ya une esas dos esquinas
-  if (best && startId && M.wallsAt(startId).some((w) => w.a === best.id || w.b === best.id)) best = null;
-  if (best) return best.id;
-  // Si termina sobre otra pared (en "T"), esa pared se parte en dos tramos en ese punto.
-  const hit = wallBodyAt(e, CLOSE_CM, startId);
-  if (hit) return M.splitWall(hit.wall.id, hit.q);
-  return M.addNode(e.x, e.y);
+  if (!best) {
+    const hit = wallBodyAt(e, CLOSE_CM, a, start);
+    if (hit) { endExt = bodyAcross(G.geo[hit.wall.id], back); best = M.splitWall(hit.wall.id, hit.q); }
+  }
+  const b = best || M.addNode(e.x, e.y);
+  const id = M.addWall(a, b, Math.round((len + startExt + (best ? endExt : 0)) * 10) / 10, opts);
+  // Si prolonga una pared existente, sigue alineada con ella
+  const w = M.doc.walls[id];
+  for (const o of M.wallsAt(a)) {
+    if (o === w || !o.off) continue;
+    const A = M.doc.nodes[o.a], B = M.doc.nodes[o.b], c = norm(sub(B, A));
+    const cos = c.x * dir.x + c.y * dir.y;
+    if (Math.abs(cos) > 0.9999) w.off = cos > 0 ? o.off : -o.off;
+  }
+}
+
+/** ¿Ya hay una pared que sale de esa esquina en la misma dirección? */
+function overlaps(nodeId, dir) {
+  const n = M.doc.nodes[nodeId];
+  return !!nodeId && M.wallsAt(nodeId).some((w) => {
+    const d = norm(sub(M.doc.nodes[w.a === nodeId ? w.b : w.a], n));
+    return d.x * dir.x + d.y * dir.y > 0.9998;
+  });
 }
 
 /** Pared cuyo cuerpo (no sus extremos) pasa a ≤ tol cm del punto. */
-function wallBodyAt(p, tol, excludeNode) {
+function wallBodyAt(p, tol, excludeNode, from) {
   let best = null;
   for (const w of M.wallList()) {
     if (excludeNode && (w.a === excludeNode || w.b === excludeNode)) continue;
     const A = M.doc.nodes[w.a], B = M.doc.nodes[w.b];
     const L = dist(A, B);
     const r = projSeg(p, A, B);
-    if (r.d <= tol && r.t * L > 2 && (1 - r.t) * L > 2 && (!best || r.d < best.d)) best = { wall: w, q: r.q, d: r.d };
+    let d = r.d;
+    if (from) {
+      // Llegando desde `from`, la distancia se mide hasta la cara de ese lado
+      const g = G.geo[w.id], s0 = local(g, from).perp, s = local(g, p).perp;
+      if (s0 * s > 0) d = Math.max(0, d - (s > 0 ? g.o2 : -g.o1));
+    }
+    if (d <= tol && r.t * L > 2 && (1 - r.t) * L > 2 && (!best || d < best.d)) best = { wall: w, q: r.q, d };
   }
   return best;
 }
@@ -288,7 +325,9 @@ const wallTool = {
   showDrag() {
     const p = this.pending;
     const showEnd = this.drag && (this.drag.moved || p.firstDone);
-    ui.preview = { start: p.start, end: showEnd ? this.drag.cur : null };
+    const to = showEnd ? findNode(this.drag.cur) : null;
+    const snapTo = to && to.id !== p.startNode ? to : null;
+    ui.preview = { start: p.start, end: showEnd ? snapTo || this.drag.cur : null, snap: [p.startNode, snapTo?.id] };
     render(ui);
   },
 
@@ -338,9 +377,17 @@ function openNewWall(p, end) {
   }
   const dir = { x: Math.cos(rad(ang)), y: Math.sin(rad(ang)) };
   const t = newWallThick();
-
+  if (overlaps(p.startNode, dir)) {
+    ui.preview = null; toolHint(); redraw();
+    return toast('Ya hay una pared ahí');
+  }
+  const ext = startBody(p, dir); // la medida empieza donde termina la pared existente
+  const from = add(p.start, mul(dir, ext));
+  // De esquina a esquina: se propone la medida que falta
+  const toCorner = target && target.id !== p.startNode;
+  const gap = toCorner ? Math.round((dist(p.start, target) - ext - bodyAt(target.id, mul(dir, -1))) * 10) / 10 : null;
   const showPreview = (v) => {
-    if (v.len > 0) ui.preview = { start: p.start, end: add(p.start, mul(dir, v.len)), thick: t, label: fmtLen(v.len) };
+    if (v.len > 0) ui.preview = { start: from, end: add(from, mul(dir, v.len)), thick: t, label: fmtLen(v.len) };
     else ui.preview = { start: p.start, end: add(p.start, mul(dir, Math.max(dist(p.start, end), 1))) };
     render(ui);
   };
@@ -349,15 +396,14 @@ function openNewWall(p, end) {
   setHint('Escribe el largo de la pared');
   openMeasureDialog({
     title: kind === 'half' ? 'Pared a media altura' : 'Nueva pared',
-    fields: [{ key: 'len', label: 'Largo', unit: 'cm', min: 1, max: 100000 }],
+    note: gap > 0 ? 'Medida entre las dos esquinas. Cámbiala si mediste otra cosa.' : '',
+    fields: [{ key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 }],
     onChange: showPreview,
     onOk: (v) => {
       M.checkpoint();
       let a = p.startNode;
       if (!a) a = p.startWall && M.doc.walls[p.startWall] ? M.splitWall(p.startWall, p.start) : M.addNode(p.start.x, p.start.y);
-      const e = add(p.start, mul(dir, v.len));
-      const b = endNodeAt(e, a);
-      M.addWall(a, b, v.len, { type: prefs.wallType, kind });
+      placeWall(p.start, a, ext, dir, v.len, { type: prefs.wallType, kind });
       ui.preview = null;
       toolHint();
       changed();
@@ -374,9 +420,21 @@ function openContinue(nodeId, dragEnd) {
   let side = 'right';
   if (dragEnd) side = cross(info.dir, sub(dragEnd, start)) < 0 ? 'left' : 'right';
   const t = newWallThick();
+  // Si se llevó hasta otra esquina, se proponen el largo y el ángulo que faltan
+  const hit = dragEnd && findNode(dragEnd);
+  const target = hit && hit.id !== nodeId ? hit : null;
+  let exact = null, gap = null, angle = 90;
+  if (target) {
+    exact = norm(sub(target, start));
+    const turn = deg(Math.atan2(cross(info.dir, exact), info.dir.x * exact.x + info.dir.y * exact.y));
+    side = turn < 0 ? 'left' : 'right';
+    angle = Math.round((180 - Math.abs(turn)) * 10) / 10;
+    gap = Math.round((dist(start, target) - bodyAt(target.id, mul(exact, -1))) * 10) / 10;
+    if (overlaps(nodeId, exact) || angle < 1) { exact = null; gap = null; angle = 90; }
+  }
 
   const dirFor = (v) => {
-    const turn = 180 - v.angle; // ángulo entre paredes: 180 = sigue recto
+    if (exact && !v.touched.has('angle') && !v.touched.has('side')) return exact;    const turn = 180 - v.angle; // ángulo entre paredes: 180 = sigue recto
     return rotate(info.dir, v.side === 'left' ? -turn : turn);
   };
   const showPreview = (v) => {
@@ -391,10 +449,10 @@ function openContinue(nodeId, dragEnd) {
   setHint('Escribe el largo y el ángulo');
   openMeasureDialog({
     title: kind === 'half' ? 'Seguir (media altura)' : 'Seguir pared',
-    note: '90° = esquina recta · 180° = sigue derecho',
+    note: gap > 0 ? 'Medidas hasta la esquina elegida. Cámbialas si mediste otra cosa.' : '90° = esquina recta · 180° = sigue derecho',
     fields: [
-      { key: 'len', label: 'Largo', unit: 'cm', min: 1, max: 100000 },
-      { key: 'angle', label: 'Ángulo', unit: '°', value: 90, min: 1, max: 359, chips: [45, 90, 135, 180] },
+      { key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 },
+      { key: 'angle', label: 'Ángulo', unit: '°', value: angle, min: 1, max: 359, chips: [45, 90, 135, 180] },
     ],
     segments: [{
       key: 'side', value: side, choices: [
@@ -405,9 +463,7 @@ function openContinue(nodeId, dragEnd) {
     onChange: showPreview,
     onOk: (v) => {
       M.checkpoint();
-      const e = add(start, mul(dirFor(v), v.len));
-      const b = endNodeAt(e, nodeId);
-      M.addWall(nodeId, b, v.len, { type: prefs.wallType, kind });
+      placeWall(start, nodeId, 0, dirFor(v), v.len, { type: prefs.wallType, kind });
       ui.preview = null;
       toolHint();
       changed();
@@ -464,14 +520,15 @@ function startRoom() {
 }
 
 // ---------------- Panel de pared (dedo apretado) ----------------
-function openWallPanel(w) {
+function openWallPanel(w, wp) {
+  const visible = wallLen(w, wp);
   ui.selected = w.id;
   render(ui);
   const typeName = (t) => (t === 'albanileria' ? 'albañilería' : 'tabique');
   openMeasureDialog({
     title: w.kind === 'half' ? 'Pared a media altura' : 'Pared',
     fields: [
-      { key: 'len', label: 'Largo', unit: 'cm', value: w.len, min: 1, max: 100000 },
+      { key: 'len', label: 'Largo', unit: 'cm', value: visible, min: 1, max: 100000 },
       { key: 'height', label: 'Alto', unit: 'cm', value: M.wallHeight(w), min: 1, max: 10000 },
       { key: 'thick', label: 'Grosor', unit: 'cm', value: M.wallThick(w), min: 1, max: 200 },
     ],
@@ -505,14 +562,14 @@ function openWallPanel(w) {
       const cur = M.doc.walls[w.id];
       ui.selected = null;
       if (!cur) return redraw();
-      const resize = v.touched.has('len') && v.len !== cur.len;
+      const resize = v.touched.has('len') && v.len !== visible;
       if (resize && !M.movableEnd(cur)) { toast('Pared fijada: suéltala con el Candado para cambiar su largo'); toolHint(); return redraw(); }
       M.checkpoint();
       if (v.touched.has('type')) cur.type = v.type;
       if (v.touched.has('kind')) cur.kind = v.kind;
       if (v.touched.has('thick')) cur.thick = v.thick;
       if (v.touched.has('height')) cur.height = v.height;
-      if (resize) M.setWallLength(cur, v.len);
+      if (resize) M.setWallLength(cur, cur.len + v.len - visible);
       toolHint();
       changed();
     },
@@ -805,6 +862,32 @@ const tapeTool = {
   },
 };
 
+// ---------------- Girar una habitación 90° ----------------
+const rotateTool = {
+  downS: null,
+  down(sp) { this.downS = sp; },
+  move() {},
+  cancelGesture() {},
+  up(sp, wp) {
+    if (dist(sp, this.downS) > 12) return;
+    const rf = roomAt(wp);
+    if (!rf) return toast('Toca dentro de una habitación');
+    if (isRoomFixed(rf.face)) return toast('Habitación fijada: suéltala con el Candado para girarla');
+    M.checkpoint();
+    const g = { roomId: rf.room.id, ids: [], texts: [], orig: {} };
+    prepareRoomDrag(g);
+    const P = roomFaces().find((x) => x.room.id === g.roomId).face.poly;
+    const mid = (k) => (Math.min(...P.map((p) => p[k])) + Math.max(...P.map((p) => p[k]))) / 2;
+    const cx = mid('x'), cy = mid('y');
+    for (const o of [...g.ids.map((id) => M.doc.nodes[id]), ...g.texts.map((id) => M.doc.texts[id])]) {
+      const dx = o.x - cx, dy = o.y - cy;
+      o.x = cx - dy;
+      o.y = cy + dx;
+    }
+    changed({ prompt: false });
+  },
+};
+
 // ---------------- Candado (fijar paredes) ----------------
 const lockTool = {
   downS: null,
@@ -839,6 +922,7 @@ function activeTool() {
   if (NAMES[ui.tool]) return openingTool;
   if (ui.tool === 'tape') return tapeTool;
   if (ui.tool === 'lock') return lockTool;
+  if (ui.tool === 'rotate') return rotateTool;
   return null;
 }
 
@@ -865,7 +949,7 @@ function startLongPress(sp) {
       navigator.vibrate?.(30);
       if (t) editText(t);
       else if (o) openOpeningPanel(o);
-      else if (w) openWallPanel(w);
+      else if (w) openWallPanel(w, wp);
       else renameRoom(rf.room.id);
     }, LONG_MS),
   };
