@@ -1,0 +1,148 @@
+// Puertas, ventanas, vanos y marcas de wincha: todo lo que va pegado a una pared.
+//
+// Posición de un elemento: `at` = distancia en cm desde la esquina `a` de su pared, y
+// `anchor` dice qué parte del elemento está en ese punto: 0 = empieza ahí (hacia b),
+// 1 = termina ahí, 0.5 = su centro. Así, si cambia el ancho, el punto medido no se mueve.
+import { doc, openW } from './model.js';
+import { G, hkey } from './topology.js';
+import { sub, dist, clamp } from './geom.js';
+
+export const NAMES = { door: 'Puerta', win: 'Ventana', vano: 'Vano' };
+
+/** Tramo [inicio, fin] que ocupa el elemento sobre su pared. */
+export function span(o) {
+  const L = G.geo[o.wall].len;
+  const w = Math.min(openW(o), L);
+  const s = clamp(o.at - o.anchor * w, 0, L - w);
+  return [s, s + w];
+}
+
+/** Espacios libres de una pared: [[inicio, fin], ...] sin contar el elemento `exceptId`. */
+function gaps(wallId, exceptId) {
+  const used = Object.values(doc.openings)
+    .filter((o) => o.wall === wallId && o.id !== exceptId)
+    .map(span)
+    .sort((p, q) => p[0] - q[0]);
+  const out = [];
+  let from = 0;
+  for (const [s, e] of used) { out.push([from, s]); from = Math.max(from, e); }
+  out.push([from, G.geo[wallId].len]);
+  return out;
+}
+
+const EPS = 0.05;
+
+/** Inicio más cercano a `want` donde cabe un elemento de ancho w, o null si no cabe. */
+export function freeSpot(wallId, w, want, exceptId) {
+  let best = null;
+  for (const [s, e] of gaps(wallId, exceptId)) {
+    if (e - s < w - EPS) continue;
+    const p = clamp(want, s, Math.max(s, e - w));
+    if (best === null || Math.abs(p - want) < Math.abs(best - want)) best = p;
+  }
+  return best;
+}
+
+/** Ancho máximo que puede tomar un elemento donde está. */
+export function maxWidth(o) {
+  const c = (span(o)[0] + span(o)[1]) / 2;
+  const g = gaps(o.wall, o.id).find(([s, e]) => c >= s && c <= e);
+  return g ? Math.round((g[1] - g[0]) * 10) / 10 : openW(o);
+}
+
+/** Posición de un punto respecto de una pared: a lo largo y a lo ancho. */
+export function local(g, p) {
+  const v = sub(p, g.A);
+  return { along: v.x * g.u.x + v.y * g.u.y, perp: v.x * g.n.x + v.y * g.n.y };
+}
+
+/** Lado de la pared (+1 / -1) que se está tocando. */
+export const sideOf = (g, p) => (local(g, p).perp >= (g.o1 + g.o2) / 2 ? 1 : -1);
+
+export function openingAt(p, tol) {
+  let best = null, bd = Infinity;
+  for (const o of Object.values(doc.openings)) {
+    const g = G.geo[o.wall];
+    if (!g) continue;
+    const { along, perp } = local(g, p);
+    const [s, e] = span(o);
+    if (along < s || along > e || perp < g.o1 - tol || perp > g.o2 + tol) continue;
+    const d = Math.abs(perp - (g.o1 + g.o2) / 2);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+
+export function markPoint(m) {
+  const g = G.geo[m.wall];
+  return { x: g.A.x + g.u.x * m.at, y: g.A.y + g.u.y * m.at };
+}
+
+export function markAt(p, tol) {
+  let best = null, bd = tol;
+  for (const m of Object.values(doc.marks)) {
+    if (!G.geo[m.wall]) continue;
+    const d = dist(markPoint(m), p);
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
+
+/**
+ * Elemento nuevo para el punto tocado. Si hay una marca de wincha cerca, empieza en la
+ * marca y se aleja de la esquina medida. Devuelve { opening, mark } o { error }.
+ */
+export function draftAt(kind, wp, wall, mark) {
+  const o = { id: 'draft', kind, wall: (mark || {}).wall || wall.id, at: 0, anchor: 0.5, w: null, h: null, hinge: 'a', side: 1 };
+  const g = G.geo[o.wall];
+  const w = openW(o);
+  o.side = g.roomSide || (mark ? mark.side : sideOf(g, wp));
+  if (mark) {
+    const s = mark.dir > 0 ? mark.at : mark.at - w;
+    const spot = freeSpot(o.wall, w, s);
+    if (spot === null || Math.abs(spot - s) > EPS) return { error: `${NAMES[kind]} de ${w} cm: no cabe desde la marca` };
+    o.at = mark.at;
+    o.anchor = mark.dir > 0 ? 0 : 1;
+    o.hinge = mark.dir > 0 ? 'a' : 'b';
+    return { opening: o, mark };
+  }
+  const s = freeSpot(o.wall, w, local(g, wp).along - w / 2);
+  if (s === null) return { error: `${NAMES[kind]} de ${w} cm: no cabe en esta pared` };
+  o.at = s + w / 2;
+  o.hinge = o.at <= g.len / 2 ? 'a' : 'b';
+  return { opening: o };
+}
+
+/**
+ * Cara de la pared desde la que se mide con la wincha: la que se toca, salvo que esa
+ * dé hacia afuera y la otra sea el interior de una habitación.
+ */
+export function runFor(wall, wp) {
+  const plus = G.runOf.get(hkey(wall.id, wall.a)), minus = G.runOf.get(hkey(wall.id, wall.b));
+  const [mine, other] = sideOf(G.geo[wall.id], wp) > 0 ? [plus, minus] : [minus, plus];
+  const run = !mine.inner && other.inner ? other : mine;
+  const A = doc.nodes[run.hs[0].from], B = doc.nodes[run.hs[run.hs.length - 1].to];
+  return { run, ends: [{ x: A.x, y: A.y }, { x: B.x, y: B.y }], len: dist(A, B) };
+}
+
+/** Marca a `d` cm del extremo `end` (0 o 1) de una cara. */
+export function markOn({ run, len }, end, d) {
+  const pos = end === 0 ? d : len - d;
+  const fwd = end === 0 ? 1 : -1;
+  let acc = 0;
+  for (let i = 0; i < run.hs.length; i++) {
+    const h = run.hs[i], L = G.geo[h.w.id].len, last = i === run.hs.length - 1;
+    const x = pos - acc;
+    if (last || (fwd > 0 ? x < L - EPS : x <= L + EPS)) {
+      const same = h.from === h.w.a;
+      return {
+        wall: h.w.id, d,
+        at: clamp(same ? x : L - x, 0, L),
+        dir: same ? fwd : -fwd,
+        side: same ? 1 : -1,
+      };
+    }
+    acc += L;
+  }
+  return null;
+}

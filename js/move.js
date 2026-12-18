@@ -1,5 +1,5 @@
 // Mover una habitación completa sin deformar nada: ni ella ni sus vecinas.
-import { doc, addNode, addWall, rejoin } from './model.js';
+import { doc, addNode, addWall, addOpening, attachedTo, rejoin } from './model.js';
 import { G, hkey } from './topology.js';
 import { pointInPoly } from './rooms.js';
 
@@ -56,7 +56,7 @@ function plan(face) {
     for (const id of g.walls) if (carry || g.attached) (carry ? moving : staying).add(id);
     if (carry) g.nodes.forEach((n) => nodes.add(n));
   }
-  return { contourNodes, shared, moving, staying, nodes };
+  return { contourWalls, contourNodes, shared, moving, staying, nodes };
 }
 
 /**
@@ -86,6 +86,8 @@ export function detachRoom(face) {
   for (const id of shared) {
     const { id: _id, a, b, len, ...props } = doc.walls[id];
     const nid = addWall(at(a), at(b), len, props);
+    // Cada copia del muro conserva sus puertas, ventanas y vanos
+    for (const o of attachedTo(id)) if (o.kind) addOpening({ ...o, wall: nid });
     // Solo el lado de esta habitación pasa a la copia; el otro lado sigue siendo de la vecina.
     const h = face.hs.find((e) => e.w.id === id);
     keyMap.set(hkey(id, h.from), hkey(nid, at(h.from)));
@@ -96,6 +98,12 @@ export function detachRoom(face) {
   // Una pared que estaba partida solo por la vecina vuelve a ser una sola.
   for (const [orig, dup] of copy) { rejoin(orig); rejoin(dup); }
   return true;
+}
+
+/** Una habitación con alguna pared fijada no se mueve. */
+export function isRoomFixed(face) {
+  const { contourWalls, moving } = plan(face);
+  return [...contourWalls, ...moving].some((id) => doc.walls[id].fixed);
 }
 
 /** Esquinas que se mueven con la habitación. */

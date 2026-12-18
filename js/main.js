@@ -1,10 +1,11 @@
-// Croquis de terreno — etapas 1 a 3.
+// Croquis de terreno — etapas 1 a 4.
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
-import { wallAt, rebuild } from './topology.js';
+import { G, hkey, wallAt, rebuild } from './topology.js';
 import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
-import { detachRoom, movingNodes } from './move.js';
+import { detachRoom, movingNodes, isRoomFixed } from './move.js';
+import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, local } from './openings.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
 import { openMeasureDialog, openTextDialog, isDialogOpen } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
@@ -20,10 +21,12 @@ const ROOM_NAMES = ['Living', 'Comedor', 'Cocina', 'Dormitorio', 'Baño', 'Pasil
 
 // ---------------- Estado de la interfaz ----------------
 const ui = {
-  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | null (mover)
+  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'lock' | null (mover)
   preview: null,
   eraseTarget: null,
   selected: null,      // pared con su panel abierto
+  draft: null,         // puerta/ventana/vano que se está por poner
+  editing: null,       // copia con los cambios del que tiene su panel abierto
   selectedRoom: null,  // habitación resaltada (al moverla o nombrarla)
 };
 
@@ -103,8 +106,12 @@ function setupToolbar() {
       { id: 'wall', label: 'Pared', icon: 'wall', kind: 'tool' },
       { id: 'half', label: 'Media altura', icon: 'half', kind: 'tool' },
       { id: 'room', label: 'Habitación', icon: 'room', kind: 'tool' },
+      { id: 'door', label: 'Puerta', icon: 'door', kind: 'tool' },
+      { id: 'win', label: 'Ventana', icon: 'window', kind: 'tool' },
+      { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
+      { id: 'tape', label: 'Wincha', icon: 'tape', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
-      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
+      { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
     ],
     topItems: [
       { id: 'undo', label: 'Deshacer', icon: 'undo', kind: 'action', onClick: doUndo },
@@ -126,7 +133,7 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
-  for (const t of ['wall', 'half', 'room', 'text', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
+  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'text', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
   const alb = prefs.wallType === 'albanileria';
@@ -139,6 +146,7 @@ function setTool(t) {
   wallTool.reset();
   ui.tool = t;
   ui.eraseTarget = null;
+  ui.draft = null;
   toolHint();
   redraw();
 }
@@ -149,7 +157,10 @@ function toolHint() {
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
       : 'toca o arrastra desde el inicio hasta el final. Toca un extremo libre (○) para seguir.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
-  } else if (ui.tool === 'erase') setHint('Toca la pared o el texto que quieres borrar');
+  } else if (ui.tool === 'erase') setHint('Toca lo que quieres borrar');
+  else if (NAMES[ui.tool]) setHint(`${NAMES[ui.tool]}: toca la pared donde va, o una marca de la wincha`);
+  else if (ui.tool === 'tape') setHint('Toca la pared, cerca de la esquina desde donde quieres medir');
+  else if (ui.tool === 'lock') setHint('Toca una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
   else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto, o arrastra uno para moverlo');
   else setHint('Arrastra una habitación o un texto para moverlo. Deja el dedo apretado para editar.');
 }
@@ -479,7 +490,8 @@ function openWallPanel(w) {
       },
     ],
     info: (v) => {
-      const a = (v.len > 0 && v.height > 0) ? fmtArea(v.len * v.height) : '—';
+      const holes = M.attachedTo(w.id).filter((o) => o.kind).reduce((s, o) => s + M.openW(o) * Math.min(M.openH(o), v.height), 0);
+      const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, v.len * v.height - holes)) : '—';
       return `Superficie (una cara): <b>${a}</b>`;
     },
     onChange: (v, api) => {
@@ -493,12 +505,14 @@ function openWallPanel(w) {
       const cur = M.doc.walls[w.id];
       ui.selected = null;
       if (!cur) return redraw();
+      const resize = v.touched.has('len') && v.len !== cur.len;
+      if (resize && !M.movableEnd(cur)) { toast('Pared fijada: suéltala con el Candado para cambiar su largo'); toolHint(); return redraw(); }
       M.checkpoint();
       if (v.touched.has('type')) cur.type = v.type;
       if (v.touched.has('kind')) cur.kind = v.kind;
       if (v.touched.has('thick')) cur.thick = v.thick;
       if (v.touched.has('height')) cur.height = v.height;
-      if (v.touched.has('len') && v.len !== cur.len) M.setWallLength(cur, v.len);
+      if (resize) M.setWallLength(cur, v.len);
       toolHint();
       changed();
     },
@@ -591,7 +605,7 @@ const textTool = {
 
 // ---------------- Herramienta goma ----------------
 const eraseTool = {
-  target(wp) { return findText(wp)?.id || findWall(wp)?.id || null; },
+  target(wp) { return (findText(wp) || markAt(wp, px(22)) || openingAt(wp, px(12)) || findWall(wp))?.id || null; },
   down(sp, wp) { ui.eraseTarget = this.target(wp); render(ui); },
   move(sp, wp) {
     const id = this.target(wp);
@@ -601,9 +615,11 @@ const eraseTool = {
     const id = ui.eraseTarget;
     ui.eraseTarget = null;
     if (!id) return render(ui);
+    const wall = M.doc.walls[id] || M.doc.walls[M.doc.openings[id]?.wall];
+    if (wall?.fixed) { toast('Pared fijada: suéltala con el Candado para borrar'); return render(ui); }
     M.checkpoint();
-    if (M.doc.texts[id]) delete M.doc.texts[id];
-    else M.deleteWall(id);
+    if (M.doc.walls[id]) M.deleteWall(id);
+    else for (const k of ['texts', 'openings', 'marks']) delete M.doc[k][id];
     changed();
   },
   cancelGesture() { ui.eraseTarget = null; render(ui); },
@@ -619,7 +635,15 @@ function startTextDrag(sp, wp) {
 function startRoomDrag(sp, wp) {
   const rf = roomAt(wp);
   if (!rf) return null;
+  if (isRoomFixed(rf.face)) return { type: 'pan', last: sp, downS: sp, fixedRoom: true };
   return { type: 'move', roomId: rf.room.id, downS: sp, w0: wp, ids: [], texts: [], orig: {}, moved: false };
+}
+
+/** Arrastrar una puerta, ventana o vano: se desliza por su pared. */
+function startOpeningDrag(sp, wp) {
+  const o = openingAt(wp, px(12));
+  if (!o || M.doc.walls[o.wall].fixed) return null;
+  return { type: 'move', opening: o.id, s0: span(o)[0], downS: sp, w0: wp, moved: false };
 }
 
 /** Al empezar a mover: suelta la habitación de sus vecinas y anota qué va con ella. */
@@ -646,8 +670,13 @@ function moveDrag(g, sp) {
     if (g.roomId) { prepareRoomDrag(g); ui.selectedRoom = g.roomId; }
   }
   const wp = toWorld(sp);
-  const dx = wp.x - g.w0.x, dy = wp.y - g.w0.y;
-  for (const id of g.ids) { const n = M.doc.nodes[id]; n.x = g.orig[id].x + dx; n.y = g.orig[id].y + dy; }
+  if (g.opening) {
+    const o = M.doc.openings[g.opening], wall = G.geo[o.wall], w = M.openW(o);
+    const s = freeSpot(o.wall, w, g.s0 + local(wall, wp).along - local(wall, g.w0).along, o.id);
+    if (s !== null) o.at = s + o.anchor * w;
+    return render(ui);
+  }
+  const dx = wp.x - g.w0.x, dy = wp.y - g.w0.y;  for (const id of g.ids) { const n = M.doc.nodes[id]; n.x = g.orig[id].x + dx; n.y = g.orig[id].y + dy; }
   for (const id of g.texts) { const t = M.doc.texts[id]; t.x = g.orig[id].x + dx; t.y = g.orig[id].y + dy; }
   render(ui);
 }
@@ -656,6 +685,147 @@ function endDrag(g) {
   ui.selectedRoom = null;
   if (g.moved) changed({ prompt: false });
 }
+
+// ---------------- Puertas, ventanas y vanos ----------------
+const openingTool = {
+  downS: null, moved: false, result: null,
+  aim(wp) {
+    const mark = markAt(wp, px(30));
+    const wall = mark ? null : wallAt(wp, px(26));
+    this.result = mark || wall ? draftAt(ui.tool, wp, wall, mark) : null;
+    ui.draft = this.result?.opening || null;
+    render(ui);
+  },
+  down(sp, wp) { this.downS = sp; this.moved = false; this.aim(wp); },
+  move(sp, wp) { if (dist(sp, this.downS) > 12) this.moved = true; if (this.moved) this.aim(wp); },
+  up(sp, wp) {
+    const r = this.result;
+    const there = !this.moved && !r?.mark && openingAt(wp, px(12));
+    this.cancelGesture();
+    if (there) return openOpeningPanel(there); // tocar uno que ya existe lo edita
+    if (!r) return toast('Toca sobre una pared');
+    if (r.error) return toast(r.error);
+    M.checkpoint();
+    M.addOpening(r.opening);
+    if (r.mark) delete M.doc.marks[r.mark.id]; // la marca ya cumplió su función
+    changed();
+  },
+  cancelGesture() { this.result = null; ui.draft = null; render(ui); },
+};
+
+const dirName = (v) => (Math.abs(v.x) >= Math.abs(v.y) ? (v.x > 0 ? 'Derecha' : 'Izquierda') : (v.y > 0 ? 'Abajo' : 'Arriba'));
+
+/** Nombre de cada lado de una pared, para elegir hacia dónde abre una puerta. */
+function sideName(w, side) {
+  const face = (s) => G.faces[G.faceOf.get(hkey(w.id, s > 0 ? w.a : w.b))];
+  const here = face(side), there = face(-side);
+  if (here.inner && here !== there) return roomFaces().find((rf) => rf.face === here)?.room.name || 'Adentro';
+  if (there.inner && here !== there) return 'Afuera';
+  return dirName(mul(G.geo[w.id].n, side));
+}
+
+function openOpeningPanel(o) {
+  const w = M.doc.walls[o.wall], u = G.geo[w.id].u;
+  const apply = (target, v) => {
+    if (v.touched.has('w')) target.w = v.w;
+    if (v.touched.has('h')) target.h = v.h;
+    if (o.kind === 'door') { target.hinge = v.hinge; target.side = Number(v.side); }
+    return target;
+  };
+  const hinges = [{ value: 'a', label: dirName(mul(u, -1)) }, { value: 'b', label: dirName(u) }];
+  if (['Derecha', 'Abajo'].includes(hinges[0].label)) hinges.reverse();
+  const done = () => { ui.editing = null; toolHint(); };
+  setHint('');
+  openMeasureDialog({
+    title: NAMES[o.kind],
+    fields: [
+      { key: 'w', label: 'Ancho', unit: 'cm', value: M.openW(o), min: 1, max: maxWidth(o) },
+      { key: 'h', label: 'Alto', unit: 'cm', value: M.openH(o), min: 1, max: Math.max(M.wallHeight(w), M.openH(o)) },
+    ],
+    segments: o.kind !== 'door' ? [] : [
+      { key: 'hinge', label: 'Bisagra', value: o.hinge, choices: hinges },
+      { key: 'side', label: 'Abre hacia', value: String(o.side), choices: [1, -1].map((s) => ({ value: String(s), label: sideName(w, s).replace(/</g, '&lt;') })) },
+    ],
+    onChange: (v) => {
+      const e = apply({ ...o }, v);
+      if (!(e.w == null || e.w > 0)) e.w = o.w;
+      ui.editing = e;
+      render(ui);
+    },
+    onOk: (v) => {
+      done();
+      const cur = M.doc.openings[o.id];
+      if (!cur || !v.touched.size) return redraw();
+      M.checkpoint();
+      apply(cur, v);
+      // Si al ensancharla topa con otra, se corre lo justo para caber
+      const width = M.openW(cur);
+      const s = freeSpot(cur.wall, width, cur.at - cur.anchor * width, cur.id);
+      if (s !== null) cur.at = s + cur.anchor * width;
+      changed({ prompt: false });
+    },
+    onCancel: () => { done(); redraw(); },
+  });
+}
+
+// ---------------- Wincha ----------------
+const tapeTool = {
+  down() {}, move() {}, cancelGesture() {},
+  up(sp, wp) {
+    const wall = wallAt(wp, px(26));
+    if (!wall) return toast('Toca sobre una pared');
+    const face = runFor(wall, wp);
+    const near = dist(wp, face.ends[0]) <= dist(wp, face.ends[1]) ? 0 : 1;
+    const back = sub(face.ends[0], face.ends[1]);
+    const corners = [{ value: '0', label: dirName(back) }, { value: '1', label: dirName(mul(back, -1)) }];
+    if (['Derecha', 'Abajo'].includes(corners[0].label)) corners.reverse();
+    const done = () => { ui.preview = null; };
+    setHint('Escribe la distancia desde la esquina marcada');
+    openMeasureDialog({
+      title: 'Wincha',
+      fields: [{ key: 'd', label: 'Distancia', unit: 'cm', min: 1, max: Math.round(face.len * 10) / 10 }],
+      segments: [{ key: 'end', label: 'Medir desde la esquina', value: String(near), choices: corners }],
+      onChange: (v) => {
+        const from = face.ends[Number(v.end)], to = face.ends[1 - Number(v.end)];
+        ui.preview = { tape: {
+          from, label: fmtLen(v.d),
+          to: v.d > 0 && v.d <= face.len + 0.1 ? add(from, mul(norm(sub(to, from)), v.d)) : null,
+        } };
+        render(ui);
+      },
+      onOk: (v) => {
+        done();
+        M.checkpoint();
+        M.addMark(markOn(face, Number(v.end), v.d));
+        changed();
+        setHint('Marca lista: elige Puerta, Ventana o Vano y toca la marca');
+      },
+      onCancel: () => { done(); toolHint(); redraw(); },
+    });
+  },
+};
+
+// ---------------- Candado (fijar paredes) ----------------
+const lockTool = {
+  downS: null,
+  down(sp) { this.downS = sp; },
+  move() {},
+  cancelGesture() {},
+  up(sp, wp) {
+    if (dist(sp, this.downS) > 12) return;
+    const w = findWall(wp);
+    const rf = w ? null : roomAt(wp);
+    const walls = w ? [w] : rf ? [...new Set(rf.face.hs.map((h) => h.w))] : [];
+    if (!walls.length) return;
+    M.checkpoint();
+    const fix = !walls.every((x) => x.fixed);
+    for (const x of walls) { if (fix) x.fixed = true; else delete x.fixed; }
+    navigator.vibrate?.(20);
+    toast(w ? (fix ? 'Pared fijada' : 'Pared suelta') : (fix ? 'Habitación fijada' : 'Habitación suelta'));
+    changed();
+  },
+};
+
 // ---------------- Gestos ----------------
 const pointers = new Map();
 let gesture = null; // { type: 'tool' | 'pinch' | 'pan' | 'move' | 'none', ... }
@@ -666,6 +836,9 @@ function activeTool() {
   if (ui.tool === 'wall' || ui.tool === 'half') return wallTool;
   if (ui.tool === 'erase') return eraseTool;
   if (ui.tool === 'text') return textTool;
+  if (NAMES[ui.tool]) return openingTool;
+  if (ui.tool === 'tape') return tapeTool;
+  if (ui.tool === 'lock') return lockTool;
   return null;
 }
 
@@ -681,15 +854,17 @@ function startLongPress(sp) {
     timer: setTimeout(() => {
       longPress = null;
       if (isDialogOpen()) return;
-      // Prioridad: texto, pared, habitación (tocando su interior)
+      // Prioridad: texto, puerta/ventana/vano, pared, habitación (tocando su interior)
       const t = findText(wp);
-      const w = t ? null : findWall(wp);
-      const rf = t || w ? null : roomAt(wp);
-      if (!t && !w && !rf) return;
+      const o = t ? null : openingAt(wp, px(12));
+      const w = t || o ? null : findWall(wp);
+      const rf = t || o || w ? null : roomAt(wp);
+      if (!t && !o && !w && !rf) return;
       if (gesture?.type === 'tool') activeTool()?.cancelGesture();
       gesture = { type: 'none' };
       navigator.vibrate?.(30);
       if (t) editText(t);
+      else if (o) openOpeningPanel(o);
       else if (w) openWallPanel(w);
       else renameRoom(rf.room.id);
     }, LONG_MS),
@@ -722,7 +897,7 @@ svg.addEventListener('pointerdown', (e) => {
   startLongPress(sp);
   if (!activeTool()) {
     // Mover: arrastrar un texto, una habitación, o la hoja si se toca fuera de ellos
-    gesture = startTextDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
+    gesture = startTextDrag(sp, toWorld(sp)) || startOpeningDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
     return;
   }
   gesture = { type: 'tool' };
@@ -743,6 +918,7 @@ svg.addEventListener('pointermove', (e) => {
     applyView();
     render(ui);
   } else if (gesture.type === 'pan') {
+    if (gesture.fixedRoom && dist(sp, gesture.downS) > 12) { gesture.fixedRoom = false; toast('Habitación fijada: solo se mueve la hoja'); }
     view.tx += sp.x - gesture.last.x;
     view.ty += sp.y - gesture.last.y;
     gesture.last = sp;
@@ -812,4 +988,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 // Acceso para pruebas desde la consola
-window.__croquis = { M, view, ui };
+window.__croquis = { M, view, ui, get G() { return G; } };

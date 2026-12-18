@@ -8,7 +8,7 @@ import { doc, wallList, wallThick } from './model.js';
 import { sub, add, mul, norm, cross, dist } from './geom.js';
 
 /** Resultado del último cálculo (se rehace en cada dibujo). */
-export let G = { star: {}, faces: [], faceOf: new Map(), geo: {} };
+export let G = { star: {}, faces: [], faceOf: new Map(), geo: {}, runs: [], runOf: new Map() };
 
 export const hkey = (wallId, fromNode) => wallId + '>' + fromNode;
 
@@ -76,7 +76,7 @@ export function rebuild() {
     geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, shared, len: dist(A, B) };
   }
 
-  G = { star, faces, faceOf, geo };
+  G = { star, faces, faceOf, geo, ...faceRuns(star, faces, faceOf) };
   for (const id in geo) {
     const g = geo[id];
     const ea = endPoints(g, g.w.a);
@@ -84,6 +84,44 @@ export function rebuild() {
     g.poly = [ea.R, eb.L, eb.R, ea.L];
   }
   return G;
+}
+
+/** La media-pared k sigue derecho a h y es la misma pared (cortada por otra en ese punto). */
+function continues(star, h, k) {
+  if (h.w === k.w || star[h.to].length < 3) return false;
+  if (['kind', 'type', 'thick', 'height'].some((p) => h.w[p] !== k.w[p])) return false;
+  return Math.cos(h.ang - k.ang) > 0.9999;
+}
+
+/**
+ * Agrupa las medias-paredes de cada cara en tramos con medida propia. Una pared cortada
+ * por otra queda separada solo por el lado del corte; por el lado sin corte es un tramo
+ * único con el largo completo.
+ * Tramo: { hs, face, inner, len, cut, loose, fixed }
+ */
+function faceRuns(star, faces, faceOf) {
+  const runs = [], runOf = new Map();
+  const chained = (h) => star[h.to].some((k) => continues(star, h, k));
+  for (const face of faces) {
+    const n = face.hs.length;
+    let start = 0;
+    while (start < n - 1 && continues(star, face.hs[(start - 1 + n) % n], face.hs[start])) start++;
+    for (let i = 0; i < n; i++) {
+      const h = face.hs[(start + i) % n];
+      const prev = i ? face.hs[(start + i - 1) % n] : null;
+      if (prev && continues(star, prev, h)) runs[runs.length - 1].hs.push(h);
+      else runs.push({ hs: [h], face, inner: face.inner });
+    }
+  }
+  for (const r of runs) {
+    const first = r.hs[0], last = r.hs[r.hs.length - 1];
+    r.len = Math.round(r.hs.reduce((s, h) => s + h.w.len, 0) * 10) / 10;
+    r.fixed = r.hs.every((h) => h.w.fixed);
+    r.loose = r.hs.every((h) => faceOf.get(hkey(h.w.id, h.w.a)) === faceOf.get(hkey(h.w.id, h.w.b)));
+    r.cut = chained(last) || chained({ w: first.w, from: first.to, to: first.from, ang: first.ang + Math.PI });
+    for (const h of r.hs) runOf.set(hkey(h.w.id, h.from), r);
+  }
+  return { runs, runOf };
 }
 
 /** Línea de un borde de la pared vista desde la esquina N (dirección hacia afuera de N). */
