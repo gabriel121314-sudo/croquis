@@ -21,6 +21,7 @@ export const ICONS = {
   settings: wrap('<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
   undo: wrap('<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>'),
   redo: wrap('<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h4"/>'),
+  file: wrap('<path d="M6 2.5h8l5 5V21.5H6Z"/><path d="M14 2.5v5h5"/><path d="M12.5 11v6.5M9.5 15l3 3 3-3"/>'),
   fit: wrap('<path d="M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>'),
   snapOn: wrap('<path d="M4 20h16"/><path d="M4 20 15 6"/><path d="M10.5 20a6.5 6.5 0 0 0-1.9-4.6"/><circle cx="15" cy="6" r="1.6" fill="currentColor"/>'),
   snapOff: wrap('<path d="M4 20h16"/><path d="M4 20 17 9" stroke-dasharray="2.5 2.5"/><path d="M18 4c-2 1-3 2.5-3 4.5"/>'),

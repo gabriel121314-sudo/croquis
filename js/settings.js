@@ -24,6 +24,7 @@ export const prefs = {
   snapAngle: true,     // ajustar el ángulo de paredes nuevas a múltiplos de 15°
   wallType: 'tabique', // tipo para paredes nuevas: 'tabique' | 'albanileria'
   toolbarHidden: false,
+  client: null,        // cliente del croquis actual: { name, date }
   ...load(PREFS_KEY),
 };
 export function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); }

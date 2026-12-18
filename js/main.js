@@ -1,4 +1,4 @@
-// Croquis de terreno — etapas 1 a 6.
+// Croquis de terreno — etapas 1 a 7.
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
@@ -9,6 +9,8 @@ import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, ma
 import { choices, movable, canChooseShift, applyLength, takeState, putState } from './resize.js';
 import { normalize, snapRoom, fuse, eraseWall, ghostAt, ghostList, restoreGhost } from './join.js';
 import { stairList, groupOf, stairCenter, addStair, stairAt, joinTouching, separate, deleteStair, resizeStair, turnStair, snapStairs } from './stairs.js';
+import { looseArea } from './calc.js';
+import { buildPdf } from './pdf.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
 import { openMeasureDialog, openTextDialog, isDialogOpen, closeDialog } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
@@ -127,6 +129,7 @@ function setupToolbar() {
       { id: 'unit', label: '', kind: 'action', onClick: toggleUnit },
       { id: 'snap', label: '', kind: 'action', onClick: toggleSnap },
       { id: 'fit', label: 'Encuadrar', icon: 'fit', kind: 'action', onClick: fitAll },
+      { id: 'file', label: 'Archivo', icon: 'file', kind: 'action', onClick: exportFile },
       { id: 'std', label: 'Estándar', icon: 'settings', kind: 'action', onClick: openStandards },
     ],
     onTool: (id) => {
@@ -503,6 +506,10 @@ function openContinue(nodeId, dragEnd) {
 }
 
 // ---------------- Habitación rectangular y escalera ----------------
+const floorChoice = (value) => ({
+  key: 'floor', label: '¿Descontar del área de piso?', value, choices: [{ value: 'yes', label: 'Sí' }, { value: 'no', label: 'No' }],
+});
+
 function startRect(tool) {
   const stairs = tool === 'stairs';
   wallTool.reset();
@@ -532,11 +539,13 @@ function startRect(tool) {
       { key: 'len', label: 'Largo (horizontal)', unit: 'cm', value: 100, min: 1, max: 100000 },
       { key: 'wid', label: 'Ancho (vertical)', unit: 'cm', value: 100, min: 1, max: 100000 },
     ],
+    segments: stairs ? [floorChoice(null)] : [],
+    valid: (v) => !stairs || v.floor !== null,
     onChange: (v) => { ui.preview = { rect: rectFor(v) }; render(ui); },
     onOk: (v) => {
       const r = rectFor(v);
       M.checkpoint();
-      if (stairs) { addStair(r.x, r.y, r.w, r.h); finish(); return changed(); }
+      if (stairs) { addStair(r.x, r.y, r.w, r.h, v.floor === 'yes'); finish(); return changed(); }
       const tl = M.addNode(r.x, r.y);
       const tr = M.addNode(r.x + r.w, r.y);
       const br = M.addNode(r.x + r.w, r.y + r.h);
@@ -622,9 +631,11 @@ function openWallPanel(w, wp) {
     ],
     info: (v) => {
       if (problem) return `<span class="warn">${problem}</span>`;
+      // Pared suelta: cuentan sus dos caras
+      const both = looseArea(w) === null ? 1 : 2;
       const holes = selOf(v).walls.flatMap(M.attachedTo).filter((o) => o.kind).reduce((s, o) => s + M.openW(o) * Math.min(M.openH(o), v.height), 0);
-      const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, v.len * v.height - holes)) : '—';
-      return `Superficie (una cara): <b>${a}</b>`;
+      const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, (v.len * v.height - holes) * both)) : '—';
+      return `Superficie (${both === 2 ? 'dos caras' : 'una cara'}): <b>${a}</b>`;
     },
     valid: (v) => !problem && !(resized(v) && fixedEnd(v) === null),
     onChange: (v, api) => {
@@ -893,16 +904,17 @@ function openStairPanel(s) {
       { key: 'w', label: 'Largo (horizontal)', unit: 'cm', value: Math.round(s.w * 10) / 10, min: 1, max: 100000 },
       { key: 'h', label: 'Ancho (vertical)', unit: 'cm', value: Math.round(s.h * 10) / 10, min: 1, max: 100000 },
     ],
-    segments: groupOf(s).length < 2 ? [] : [{
+    segments: [floorChoice(s.floor ? 'yes' : 'no'), ...(groupOf(s).length < 2 ? [] : [{
       key: 'join', value: 'yes', choices: [{ value: 'yes', label: 'Unida' }, { value: 'no', label: 'Separar' }],
-    }],
+    }])],
     onClose: () => { ui.selected = null; },
     onOk: (v) => {
       const cur = M.doc.stairs[s.id];
       toolHint();
       if (!cur || !v.touched.size) return redraw();
-      if (cur.fixed) { toast('Escalera fijada: suéltala con el Candado para cambiarla'); return redraw(); }
+      if (cur.fixed && ['w', 'h', 'join'].some((k) => v.touched.has(k))) { toast('Escalera fijada: suéltala con el Candado para cambiarla'); return redraw(); }
       M.checkpoint();
+      cur.floor = v.floor === 'yes';
       if (v.join === 'no') separate(cur);
       resizeStair(cur, v.touched.has('w') ? v.w : size.w, v.touched.has('h') ? v.h : size.h);
       changed();
@@ -1096,6 +1108,37 @@ const lockTool = {
     changed();
   },
 };
+
+// ---------------- Archivo PDF ----------------
+const today = () => {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}`;
+};
+
+function exportFile() {
+  if (!allPoints().length) return toast('Todavía no hay nada dibujado');
+  const old = prefs.client;
+  openTextDialog({
+    title: 'Nombre del cliente',
+    note: 'El archivo se guarda con este nombre y la fecha.',
+    value: old?.name || '',
+    okLabel: 'Crear PDF',
+    onOk: (name) => {
+      if (!name) return toast('Escribe el nombre del cliente');
+      // La fecha queda registrada al escribir el nombre
+      if (old?.name !== name) { prefs.client = { name, date: today() }; savePrefs(); }
+      const { date } = prefs.client;
+      const bytes = buildPdf(name, date);
+      if (!bytes) return toast('No se pudo crear el archivo');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      a.download = `${name.replace(/[\\/:*?"<>|]/g, ' ').trim()} ${date}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      toast('PDF guardado en Descargas');
+    },
+  });
+}
 
 // ---------------- Gestos ----------------
 const pointers = new Map();

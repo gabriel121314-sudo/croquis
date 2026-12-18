@@ -1,4 +1,5 @@
-// Escaleras: rectángulos simples, sin grosor de pared. No participan en ningún cálculo.
+// Escaleras: rectángulos simples, sin grosor de pared. `floor` = true descuenta su área del
+// piso; la pared que tapan se descuenta siempre (calc.js).
 // Dos o más escaleras que se tocan quedan unidas (mismo `group`) y se mueven juntas,
 // para armar escaleras en L o en U.
 import { doc, newId } from './model.js';
@@ -9,9 +10,9 @@ export const stairList = () => Object.values(doc.stairs);
 export const groupOf = (s) => (s.group ? stairList().filter((o) => o.group === s.group) : [s]);
 export const stairCenter = (s) => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 });
 
-export function addStair(x, y, w, h) {
+export function addStair(x, y, w, h, floor = false) {
   const id = newId('s');
-  doc.stairs[id] = { id, x, y, w, h, group: null };
+  doc.stairs[id] = { id, x, y, w, h, floor, group: null };
   return id;
 }
 

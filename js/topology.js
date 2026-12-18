@@ -124,7 +124,7 @@ export function setFace(w, sideA, d) {
   if (Math.abs(d) > 1e-6) w.base = sideA ? d : -d; else delete w.base;
 }
 
-const polyArea = (P) => P.reduce((s, p, i) => s + cross(p, P[(i + 1) % P.length]), 0) / 2;
+export const polyArea = (P) => P.reduce((s, p, i) => s + cross(p, P[(i + 1) % P.length]), 0) / 2;
 
 /** Cara visible de una media-pared, del lado de su espacio: normal y distancia a la línea de esquinas. */
 export function faceLine(h, geo) {
@@ -134,7 +134,7 @@ export function faceLine(h, geo) {
 }
 
 /** Distancia, a lo largo de la cara h, entre la esquina y el cruce con la cara k (0 si son paralelas). */
-function cornerShift(h, k, geo) {
+export function cornerShift(h, k, geo) {
   const H = faceLine(h, geo), K = faceLine(k, geo);
   const den = cross(H.u, K.u);
   if (Math.abs(den) < 0.05) return 0;
@@ -159,7 +159,7 @@ export function faceCorner(h, prev, geo = G.geo) {
   return Math.abs(H.off - K.off) > 0.01 ? null : add(N, mul(H.n, H.off));
 }
 
-function clearPoly(face, geo) {
+export function clearPoly(face, geo) {
   const hs = simpleFace(face);
   const out = [];
   hs.forEach((h, i) => {

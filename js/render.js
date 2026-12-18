@@ -2,7 +2,7 @@
 import { doc, degree } from './model.js';
 import { view } from './view.js';
 import { sub, add, mul, norm, deg, cross, dist } from './geom.js';
-import { fmtLen, fmtArea } from './format.js';
+import { fmtLen } from './format.js';
 import { rebuild } from './topology.js';
 import { roomFaces, roomCenter } from './rooms.js';
 import { span, markPoint } from './openings.js';
@@ -111,14 +111,14 @@ function stairsSvg(ui, fs) {
     shapes += list.map((s) => rect(s, 'stair-outline' + fx)).join('');
     for (const s of list) {
       shapes += rect(s, 'stair-fill' + (ui.eraseTarget === s.id ? ' erase-target' : ui.selected?.includes(s.id) ? ' selected' : ''));
-      const wide = s.w > s.h, n = Math.max(2, Math.round(Math.max(s.w, s.h) / 27));
+      const wide = s.w > s.h, n = Math.max(2, Math.round(Math.max(s.w, s.h) / 20));
       for (let i = 1; i < n; i++) {
         const x = s.x + (s.w * i) / n, y = s.y + (s.h * i) / n;
         shapes += wide ? `<line class="stair-step" x1="${f(x)}" y1="${f(s.y)}" x2="${f(x)}" y2="${f(s.y + s.h)}"/>`
           : `<line class="stair-step" x1="${f(s.x)}" y1="${f(y)}" x2="${f(s.x + s.w)}" y2="${f(y)}"/>`;
       }
       const c = 'stair-label' + fx, O = { x: s.x, y: s.y };
-      labels += textAt(O, { x: s.x + s.w, y: s.y }, { x: 0, y: 1 }, fs * 0.8, fmtLen(s.w), c, fs * 0.9, s.fixed && s === s0);
+      labels += textAt(O, { x: s.x + s.w, y: s.y }, { x: 0, y: 1 }, fs * 0.8, fmtLen(s.w), c, fs * 0.9, s.fixed && s === s0 && !ui.file);
       labels += textAt(O, { x: s.x, y: s.y + s.h }, { x: 1, y: 0 }, fs * 0.8, fmtLen(s.h), c, fs * 0.9);
     }
   }
@@ -135,18 +135,18 @@ function cornerLock(c, r, cls) {
 
 export function render(ui = {}) {
   const G = rebuild();
-  const fs = labelSize();
+  const file = !!ui.file; // para el PDF: sin ayudas de edición y con su propio tamaño de letra
+  const fs = file ? ui.file.fs : labelSize();
   let rooms = '', outline = '', fill = '', labels = '', overlay = '', openings = '';
-  svgRoot.classList.toggle('lock-mode', ui.tool === 'lock');
+  if (!file) svgRoot.classList.toggle('lock-mode', ui.tool === 'lock');
 
-  // Habitaciones: nombre arriba y área de piso al centro
+  // Habitaciones: nombre al centro (las áreas solo van en el resumen del archivo)
   for (const { room, face } of roomFaces()) {
     if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.clear)}"/>`;
     const c = roomCenter(face.clear);
-    labels += `<text class="room-area" x="${f(c.x)}" y="${f(c.y)}" font-size="${f(fs)}" stroke-width="${f(fs * 0.3)}"
-      text-anchor="middle" dominant-baseline="central">${fmtArea(face.floor)}</text>`;
+    if (file && !room.name) continue; // en el archivo no se escribe "Sin nombre"
     const nm = room.name || 'Sin nombre';
-    labels += `<text class="room-name ${room.name ? '' : 'empty'}" x="${f(c.x)}" y="${f(c.y - fs * 1.3)}" font-size="${f(fs * 1.2)}"
+    labels += `<text class="room-name ${room.name ? '' : 'empty'}" x="${f(c.x)}" y="${f(c.y)}" font-size="${f(fs * 1.2)}"
       stroke-width="${f(fs * 0.3)}" text-anchor="middle" dominant-baseline="central">${esc(nm)}</text>`;
   }
 
@@ -185,7 +185,7 @@ export function render(ui = {}) {
     const u = norm(sub(B, A)), n = { x: -u.y, y: u.x };
     if (!showRun(G, r, A, B, n)) continue;
     const off = Math.max(...r.hs.map((h) => (h.from === h.w.a ? G.geo[h.w.id].o2 : -G.geo[h.w.id].o1)));
-    labels += textAt(add(A, mul(u, r.r0)), add(B, mul(u, -r.r1)), n, off + gap, fmtLen(r.len), 'wall-label' + (r.fixed ? ' fixed' : ''), fs, r.fixed);
+    labels += textAt(add(A, mul(u, r.r0)), add(B, mul(u, -r.r1)), n, off + gap, fmtLen(r.len), 'wall-label' + (r.fixed ? ' fixed' : ''), fs, r.fixed && !file);
   }
 
   // Puertas, ventanas y vanos (el que se está editando se ve con los cambios)
@@ -195,6 +195,8 @@ export function render(ui = {}) {
     if (g) openings += openingSvg(o, g, ui.eraseTarget === o.id ? 'erase-target' : ui.editing === o ? 'selected' : '');
   }
   if (ui.draft && G.geo[ui.draft.wall]) openings += openingSvg(ui.draft, G.geo[ui.draft.wall], 'draft');
+
+  if (file) return { rooms, outline, fill, openings, labels };
 
   // Marcas de wincha
   for (const m of Object.values(doc.marks)) {
