@@ -38,7 +38,7 @@ function makePage(width, height) {
     width, height,
     line(P, color, w, dash, close) { ops.push(`${pen(color, w, dash)} ${path(P, close)} S`); },
     fill(P, color) { ops.push(`${rgb(color)} rg ${path(P, true)} f`); },
-    curve(p0, p1, p2, p3, color, w) { ops.push(`${pen(color, w)} ${pt(p0)} m ${pt(p1)} ${pt(p2)} ${pt(p3)} c S`); },
+    curve(p0, p1, p2, p3, color, w, dash) { ops.push(`${pen(color, w, dash)} ${pt(p0)} m ${pt(p1)} ${pt(p2)} ${pt(p3)} c S`); },
     /** Rayado a 45° dentro de un polígono. */
     hatch(P, color, w, step) {
       const xs = P.map((p) => p.x), ys = P.map((p) => p.y);
@@ -122,7 +122,7 @@ function bounds(list, scale) {
   return { ...b, w: b.x1 - b.x0, h: b.y1 - b.y0 };
 }
 
-const INK = '#1b1b1b', EXT = '#9cc3ea';
+const INK = '#1b1b1b', EXT = '#9cc3ea', CLOSET = '#f3c47e', LEAF = '#8a8a8a', ARC = '#a8a8a8';
 const TEXT = { 'wall-label': ['F2', '#111111'], 'room-name': ['F2', '#111111'], 'room-area': ['F1', '#1f3a5f'], 'stair-label': ['F1', '#6a5132'], 'free-text': ['F2', '#6b3fa0'] };
 
 function drawShape(page, s, map, scale) {
@@ -139,13 +139,16 @@ function drawShape(page, s, map, scale) {
     return;
   }
   if (has('stair-fill') || has('op-gap')) return page.fill(P, '#ffffff');
+  if (has('op-closet')) { page.fill(P, CLOSET); return page.line(P, '#8a5a14', 0.6, '', true); }
+  if (has('closet-line')) return page.line(P, INK, 0.5);
   if (has('stair-step')) return page.line(P, '#b0b0b0', 0.4);
   if (s.arc !== undefined) {
     const [a, b] = P, C = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, k = s.arc ? 0.5 : -0.5;
     C.x -= (b.y - a.y) * k; C.y += (b.x - a.x) * k;
     const t = 0.5523, q = (p, o) => ({ x: p.x + (o.x - C.x) * t, y: p.y + (o.y - C.y) * t });
-    return page.curve(a, q(a, b), q(b, a), b, INK, 0.5);
+    return page.curve(a, q(a, b), q(b, a), b, ARC, 0.45, '1 2');
   }
+  if (has('op-leaf')) return page.line(P, LEAF, 0.6);
   page.line(P, INK, has('op-line') ? 1 : 0.5, has('op-dash') ? '3 2' : '');
 }
 
@@ -210,7 +213,7 @@ function tableBlock(title, list, z, cols = COLS) {
 
 /** Instructivo: qué significa cada línea y cada dato. Solo lo que aparece en este croquis. */
 function legendBlock(z, { tables, ext }) {
-  const every = Object.values(doc.walls), walls = every.filter((w) => !w.ext), kinds = new Set(Object.values(doc.openings).map((o) => o.kind));
+  const every = Object.values(doc.walls), closets = every.filter((w) => w.closet), walls = every.filter((w) => !w.ext && !w.closet), kinds = new Set(Object.values(doc.openings).map((o) => o.kind));
   const stairs = Object.keys(doc.stairs).length > 0, texts = Object.keys(doc.texts).length > 0;
   // Las muestras se dibujan en una caja de 40 x 12
   const R = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
@@ -222,13 +225,15 @@ function legendBlock(z, { tables, ext }) {
     walls.some((w) => w.type !== 'albanileria') && [(p) => wall(p, '#ffffff'), 'Pared de tabique'],
     walls.some((w) => w.type === 'albanileria') && [(p) => wall(p, '#ffffff', true), 'Pared de albañilería (rayada)'],
     walls.some((w) => w.kind === 'half') && [(p) => wall(p, '#d4d4d4'), 'Pared a media altura (gris)'],
-    walls.length < every.length && [(p) => wall(p, EXT), 'Pared exterior (fachada), medida por fuera'],
+    every.some((w) => w.ext) && [(p) => wall(p, EXT), 'Pared exterior (fachada), medida por fuera'],
     kinds.has('door') && [(p) => {
-      L(p, 4, 11, 14, 11, 0.9); L(p, 25, 11, 36, 11, 0.9); L(p, 14, 11, 14, 0, 0.9);
-      p.curve({ x: 14, y: 0 }, { x: 20.1, y: 0 }, { x: 25, y: 4.9 }, { x: 25, y: 11 }, INK, 0.5);
-    }, 'Puerta: el arco muestra hacia dónde abre'],
+      L(p, 4, 11, 14, 11, 0.9); L(p, 25, 11, 36, 11, 0.9); p.line([{ x: 14, y: 11 }, { x: 14, y: 0 }], LEAF, 0.6);
+      p.curve({ x: 14, y: 0 }, { x: 20.1, y: 0 }, { x: 25, y: 4.9 }, { x: 25, y: 11 }, ARC, 0.45, '1 2');
+    }, 'Puerta: el arco punteado muestra hacia dónde abre'],
     kinds.has('win') && [(p) => { gap(p); for (const y of [3, 6, 9]) L(p, 10, y, 30, y); }, 'Ventana'],
     kinds.has('vano') && [(p) => { gap(p); L(p, 10, 6, 30, 6, 0.6, '3 2'); }, 'Vano: paso abierto, sin puerta'],
+    closets.length > 0 && [(p) => L(p, 2, 6, 38, 6), 'Línea de closet: no es una pared, no suma m² ni guardapolvo'],
+    kinds.has('cdoor') && [(p) => { for (const b of [R(3, 2, 22, 6), R(18, 6, 37, 10)]) { p.fill(b, CLOSET); p.line(b, '#8a5a14', 0.6, '', true); } }, 'Puerta de closet: no suma m² ni guardapolvo. En el video se indica si se pinta o no'],
     stairs && [(p) => { p.line(R(4, 1, 36, 11), INK, 0.9, '', true); for (let x = 8; x < 36; x += 4) p.line([{ x, y: 1 }, { x, y: 11 }], '#b0b0b0', 0.4); }, 'Escalera: cada línea es un peldaño (referencial)'],
     tables && [word('10,50 m²', 'F1', '#1f3a5f'), 'Metros cuadrados de piso del espacio'],
     texts && [word('Texto', 'F2', '#6b3fa0'), 'Nota escrita a mano'],

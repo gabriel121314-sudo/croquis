@@ -7,7 +7,7 @@ import { doc, openW } from './model.js';
 import { G, hkey } from './topology.js';
 import { sub, dist, clamp } from './geom.js';
 
-export const NAMES = { door: 'Puerta', win: 'Ventana', vano: 'Vano' };
+export const NAMES = { door: 'Puerta', win: 'Ventana', vano: 'Vano', cdoor: 'Puerta de closet' };
 
 /** Tramo [inicio, fin] que ocupa el elemento sobre su pared. */
 export function span(o) {
@@ -124,7 +124,14 @@ export function markAt(p, tol) {
 export function draftAt(kind, wp, wall, mark) {
   const o = { id: 'draft', kind, wall: (mark || {}).wall || wall.id, at: 0, anchor: 0.5, w: null, h: null, hinge: 'a', side: 1 };
   const g = G.geo[o.wall];
-  const w = openW(o);
+  let w = openW(o);
+  if (kind === 'cdoor') {
+    // Si la medida estándar no cabe, se ajusta al espacio que hay
+    const x = mark ? mark.at + mark.dir : local(g, wp).along;
+    const free = gaps(o.wall).find(([s, e]) => x >= s && x <= e);
+    const room = !free ? 0 : !mark ? free[1] - free[0] : mark.dir > 0 ? free[1] - mark.at : mark.at - free[0];
+    if (room >= 1 && room < w) w = o.w = Math.floor(room * 10 + 1e-6) / 10;
+  }
   o.side = g.roomSide || (mark ? mark.side : sideOf(g, wp));
   if (mark) {
     const s = mark.dir > 0 ? mark.at : mark.at - w;

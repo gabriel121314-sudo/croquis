@@ -94,7 +94,9 @@ export function uniteCrossings(w, inside = false) {
   const seen = new Map();
   for (const x of list()) {
     const k = [x.a, x.b].sort().join();
-    if (seen.has(k)) dropTwin(x, seen.get(k), inside); else seen.set(k, x);
+    const y = seen.get(k);
+    if (y?.closet && !x.closet) { dropTwin(y, x, inside); seen.set(k, x); } // queda la pared de verdad
+    else if (y) dropTwin(x, seen.get(k), inside); else seen.set(k, x);
   }
 }
 

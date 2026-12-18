@@ -2,7 +2,7 @@
 // Cada habitación guardada recuerda las "medias paredes" de su contorno (keys);
 // así se reconoce aunque cambien medidas, y se detecta cuando dos espacios se juntan.
 import { doc, newId } from './model.js';
-import { G } from './topology.js';
+import { G, hkey } from './topology.js';
 
 /**
  * Sincroniza doc.rooms con los espacios cerrados actuales.
@@ -33,6 +33,23 @@ export function syncRooms() {
     byFace.get(best).push(r);
   }
 
+  // Espacio separado con una linea de closet: la parte grande conserva su nombre y la chica es el closet
+  const closets = new Set();
+  for (const f of faces) {
+    if (byFace.has(f)) continue;
+    for (const h of f.hs) {
+      const big = h.w.closet && G.faces[G.faceOf.get(hkey(h.w.id, h.to))], rs = big && big !== f && byFace.get(big);
+      if (rs?.length !== 1) continue;
+      if (big.area >= f.area) { closets.add(f); break; }
+      const keys = new Set(rs[0].keys);
+      if (!f.keys.some((k) => keys.has(k))) continue;
+      byFace.delete(big);
+      byFace.set(f, rs);
+      closets.add(big);
+      break;
+    }
+  }
+
   const created = [];
   for (const f of faces) {
     const rs = byFace.get(f) || [];
@@ -40,6 +57,7 @@ export function syncRooms() {
       const id = newId('r');
       doc.rooms[id] = { id, name: '', own: '', asked: false, keys: f.keys, faceKey: f.keys[0] };
       if (isExterior(f)) Object.assign(doc.rooms[id], { name: 'Fachada', own: 'Fachada', asked: true });
+      if (closets.has(f) || f.hs.every((h) => h.w.closet)) Object.assign(doc.rooms[id], { name: 'Closet', own: 'Closet', asked: true });
       created.push(doc.rooms[id]);
       continue;
     }

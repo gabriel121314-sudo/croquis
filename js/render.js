@@ -79,7 +79,12 @@ function openingSvg(o, g, cls) {
   const m = px(3.5), mid = (g.o1 + g.o2) / 2;
   let h = `<polygon class="op-gap ${cls}" points="${pts([at(s, g.o1 - m), at(e, g.o1 - m), at(e, g.o2 + m), at(s, g.o2 + m)])}"/>`;
   h += line('op-line', at(s, g.o1), at(s, g.o2)) + line('op-line', at(e, g.o1), at(e, g.o2));
-  if (o.kind === 'win') {
+  if (o.kind === 'cdoor') {
+    // Dos hojas corredizas que se montan al centro
+    const d = Math.max(4, (g.o2 - g.o1) / 2), w = e - s;
+    const leaf = (a, b, p, q) => `<polygon class="op-closet" points="${pts([at(a, p), at(b, p), at(b, q), at(a, q)])}"/>`;
+    h += leaf(s, s + w * 0.54, mid - d, mid) + leaf(e - w * 0.54, e, mid, mid + d);
+  } else if (o.kind === 'win') {
     for (const off of [g.o1, mid, g.o2]) h += line('op-thin', at(s, off), at(e, off));
   } else if (o.kind === 'vano') {
     h += line('op-dash', at(s, mid), at(e, mid));
@@ -88,8 +93,8 @@ function openingSvg(o, g, cls) {
     const H = at(o.hinge === 'a' ? s : e, face), J = at(o.hinge === 'a' ? e : s, face);
     const T = add(H, mul(g.n, o.side * w));
     const sweep = cross(sub(T, H), sub(J, H)) > 0 ? 1 : 0;
-    h += line('op-line', H, T);
-    h += `<path class="op-thin" d="M${f(T.x)} ${f(T.y)}A${f(w)} ${f(w)} 0 0 ${sweep} ${f(J.x)} ${f(J.y)}"/>`;
+    h += line('op-leaf', H, T);
+    h += `<path class="op-arc" d="M${f(T.x)} ${f(T.y)}A${f(w)} ${f(w)} 0 0 ${sweep} ${f(J.x)} ${f(J.y)}"/>`;
   }
   return `<g class="${g.w.fixed ? 'fixed' : ''}">${h}</g>`;
 }
@@ -169,6 +174,11 @@ export function render(ui = {}) {
     let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab') + (w.kind === 'half' ? ' half' : '') + (w.ext ? ' ext' : '');
     if (ui.eraseTarget === w.id) cls += ' erase-target';
     if (ui.selected?.includes(w.id)) cls += ' selected';
+    if (w.closet) {
+      const on = (ui.eraseTarget === w.id ? ' erase-target' : '') + (ui.selected?.includes(w.id) ? ' selected' : '') + (w.fixed ? ' fixed' : '');
+      outline += `<line class="closet-line${on}" x1="${f(g.A.x)}" y1="${f(g.A.y)}" x2="${f(g.B.x)}" y2="${f(g.B.y)}"/>`;
+      continue;
+    }
     outline += `<polygon class="wall-outline${w.fixed ? ' fixed' : ''}" points="${p}"/>`;
     fill += `<polygon class="${cls}" points="${p}"/>`;
   }
@@ -185,7 +195,11 @@ export function render(ui = {}) {
     const A = doc.nodes[r.hs[0].from], B = doc.nodes[r.hs[r.hs.length - 1].to];
     const u = norm(sub(B, A)), n = { x: -u.y, y: u.x };
     if (!showRun(G, r, A, B, n)) continue;
-    const off = Math.max(...r.hs.map((h) => (h.from === h.w.a ? G.geo[h.w.id].o2 : -G.geo[h.w.id].o1)));
+    const closetDoor = (w) => Object.values(doc.openings).some((o) => o.kind === 'cdoor' && o.wall === w.id);
+    const off = Math.max(...r.hs.map((h) => {
+      const g = G.geo[h.w.id], side = h.from === h.w.a ? 1 : -1, face = side > 0 ? g.o2 : -g.o1;
+      return closetDoor(h.w) ? Math.max(face, (side * (g.o1 + g.o2)) / 2 + 4) : face; // sin tapar la puerta de closet
+    }));
     labels += textAt(add(A, mul(u, r.r0)), add(B, mul(u, -r.r1)), n, off + gap, fmtLen(r.len), 'wall-label' + (r.fixed ? ' fixed' : ''), fs, r.fixed && !file);
   }
 
@@ -230,14 +244,14 @@ export function render(ui = {}) {
       ${textAt(add(P, mul(g.u, -0.5)), add(P, mul(g.u, 0.5)), mul(g.n, m.side), off + fs * 2, fmtLen(m.d), 'mark-label', fs)}</g>`;
   }
   // Esquinas: puntos de referencia fáciles de tocar. Los extremos libres se ven más grandes.
-  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
+  if (['wall', 'half', 'extwall', 'closetwall'].includes(ui.tool)) {
     for (const n of Object.values(doc.nodes)) {
       const c = G.center[n.id] || n, free = degree(n.id) === 1, on = ui.preview?.snap?.includes(n.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : free ? 11 : 8))}" stroke-width="${f(px(on ? 4 : free ? 3 : 2.5))}"/>`;
     }
   }
 
-  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
+  if (['wall', 'half', 'extwall', 'closetwall'].includes(ui.tool)) {
     for (const c of stairCorners()) {
       const on = ui.preview?.snap?.includes(c.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : 8))}" stroke-width="${f(px(on ? 4 : 2.5))}"/>`;

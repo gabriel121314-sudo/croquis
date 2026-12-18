@@ -39,7 +39,7 @@ export function addText(x, y, text) {
 }
 
 // ---------- Puertas, ventanas y vanos (openings) y marcas de wincha (marks) ----------
-const STD = { door: ['doorW', 'doorH'], win: ['winW', 'winH'], vano: ['vanoW', 'vanoH'] };
+const STD = { door: ['doorW', 'doorH'], win: ['winW', 'winH'], vano: ['vanoW', 'vanoH'], cdoor: ['cdoorW', 'cdoorH'] };
 export const openW = (o) => o.w ?? settings[STD[o.kind][0]];
 export const openH = (o) => o.h ?? settings[STD[o.kind][1]];
 
@@ -179,7 +179,7 @@ export function rejoin(nodeId) {
   if (ws.length !== 2) return;
   const [p, q] = ws;
   const same = (k) => p[k] === q[k];
-  if (!(same('kind') && same('type') && same('thick') && same('height') && same('mt') && !!p.ext === !!q.ext && !!p.twin === !!q.twin) || p.own || q.own) return;
+  if (!(same('kind') && same('type') && same('thick') && same('height') && same('mt') && !!p.ext === !!q.ext && !!p.closet === !!q.closet && !!p.twin === !!q.twin) || p.own || q.own) return;
   // El grosor debe ir hacia el mismo lado (q puede estar dibujada en sentido contrario)
   const flip = (p.a === nodeId) === (q.a === nodeId) ? -1 : 1;
   if ((p.off || 0) !== flip * (q.off || 0) || (p.off && Math.abs((p.base || 0) - flip * (q.base || 0)) > 0.01)) return;
@@ -205,10 +205,11 @@ export function rejoin(nodeId) {
 }
 
 /** Grosor con que se dibuja: el escrito a mano o el estándar. */
-export const wallThick = (w) => w.thick ?? (w.ext ? stdThick(w.type) : calcThick(w));
+// Una línea de closet (closet) no tiene grosor ni suma m² o guardapolvo: solo separa y sostiene sus puertas.
+export const wallThick = (w) => w.closet ? 0 : w.thick ?? (w.ext ? stdThick(w.type) : calcThick(w));
 /** Grosor con que se mide y calcula: siempre el estándar de su tipo (mt = el mayor, al unir dos tipos). */
 // Una pared exterior (ext) se mide por fuera: su línea es la cara de afuera y no descuenta grosor.
-export const calcThick = (w) => (w.ext ? 0 : w.mt ?? stdThick(w.type));
+export const calcThick = (w) => (w.ext || w.closet ? 0 : w.mt ?? stdThick(w.type));
 /**
  * Guardapolvo de una pared por el lado de su media-pared "a" o "b": true = lleva, false = no
  * lleva, número = lleva solo esos cm. En noSkirt se guarda true (nada) o los cm.

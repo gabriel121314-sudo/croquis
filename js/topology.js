@@ -193,7 +193,7 @@ function continues(star, h, k, geo) {
   // Un tramo compartido se compara por cómo es la pared de esta habitación
   const mine = (e) => e.w.own?.[e.from === e.w.a ? 'a' : 'b'] || e.w;
   const p = mine(h), q = mine(k);
-  if (['kind', 'type', 'thick', 'height'].some((x) => p[x] !== q[x])) return false;
+  if (['kind', 'type', 'thick', 'height', 'closet'].some((x) => p[x] !== q[x])) return false;
   if (Math.abs(faceLine(h, geo).off - faceLine(k, geo).off) > 0.01) return false;
   return Math.cos(h.ang - k.ang) > 0.9999;
 }

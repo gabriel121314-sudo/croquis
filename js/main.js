@@ -125,6 +125,8 @@ function setupToolbar() {
       { id: 'door', label: 'Puerta', icon: 'door', kind: 'tool' },
       { id: 'win', label: 'Ventana', icon: 'window', kind: 'tool' },
       { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
+      { id: 'closet', label: 'Closet', icon: 'closet', kind: 'tool' },
+      { id: 'cdoor', label: 'Puerta closet', icon: 'cdoor', kind: 'tool' },
       { id: 'tape', label: 'Flexómetro', icon: 'tape', kind: 'tool' },
       { id: 'stairs', label: 'Escalera', icon: 'stairs', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
@@ -146,7 +148,7 @@ function setupToolbar() {
       { id: 'std', label: 'Estándar', icon: 'settings', kind: 'action', onClick: openStandards },
     ],
     onTool: (id) => {
-      if (id === 'room' || id === 'stairs' || id === 'ext') return startRect(id);
+      if (id === 'room' || id === 'stairs' || id === 'ext' || id === 'closet') return startRect(id);
       setTool(id === 'hand' ? null : id);
     },
   });
@@ -155,8 +157,9 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
+  buttons.closet.classList.toggle('active', ui.tool === 'closet' || ui.tool === 'closetwall');
   buttons.ext.classList.toggle('active', ui.tool === 'ext' || ui.tool === 'extwall');
-  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'stairs', 'text', 'rotate', 'lock', 'copy', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
+  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'cdoor', 'tape', 'stairs', 'text', 'rotate', 'lock', 'copy', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
   const alb = prefs.wallType === 'albanileria';
@@ -176,8 +179,8 @@ function setTool(t) {
 }
 
 function toolHint() {
-  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
-    const pre = ui.tool === 'half' ? 'Media altura: ' : ui.tool === 'extwall' ? 'Pared exterior: ' : '';
+  if (['wall', 'half', 'extwall', 'closetwall'].includes(ui.tool)) {
+    const pre = ui.tool === 'half' ? 'Media altura: ' : ui.tool === 'extwall' ? 'Pared exterior: ' : ui.tool === 'closetwall' ? 'Línea de closet: ' : '';
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
       : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas; también puedes partir de una marca.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
@@ -264,7 +267,7 @@ function endInfo(nodeId) {
   return { wall: w, dir: norm(sub(n, other)) };
 }
 
-const newWallThick = () => M.stdThick(prefs.wallType);
+const newWallThick = () => (ui.tool === 'closetwall' || ui.tool === 'closet') ? 0 : M.stdThick(prefs.wallType);
 
 const CLOSE_CM = 10; // cierre automático: a 10 cm o menos se une a la esquina existente
 
@@ -356,8 +359,8 @@ function gapToWall(start, dir, end, ext, skip) {
   return best && best.gap > 0 ? best.gap : null;
 }
 
-const wallOpts = () => ({ type: prefs.wallType, kind: wallKind(), ...(ui.tool === 'extwall' ? { ext: true } : {}) });
-const wallTitle = (normal, half, ext) => (ui.tool === 'extwall' ? ext : ui.tool === 'half' ? half : normal);
+const wallOpts = () => ({ type: prefs.wallType, kind: wallKind(), ...(ui.tool === 'extwall' ? { ext: true } : ui.tool === 'closetwall' ? { closet: true } : {}) });
+const wallTitle = (normal, half, ext) => (ui.tool === 'closetwall' ? 'Línea de closet' : ui.tool === 'extwall' ? ext : ui.tool === 'half' ? half : normal);
 const wallKind = () => (ui.tool === 'half' ? 'half' : 'full');
 
 // ---------------- Herramienta pared ----------------
@@ -557,7 +560,7 @@ const floorChoice = (value) => ({
 });
 
 function startRect(tool) {
-  const stairs = tool === 'stairs', outer = tool === 'ext';
+  const stairs = tool === 'stairs', outer = tool === 'ext', closet = tool === 'closet';
   wallTool.reset();
   copyTool.reset();
   ui.tool = tool;
@@ -580,18 +583,18 @@ function startRect(tool) {
 
   setHint(stairs ? 'Escribe el largo y el ancho de la escalera' : outer ? 'Escribe el largo y el ancho de la casa, medidos por fuera' : 'Escribe el largo y el ancho interiores');
   openMeasureDialog({
-    title: stairs ? 'Escalera' : outer ? 'Paredes exteriores' : 'Habitación',
-    note: stairs ? 'Acércala a otra escalera para unirlas (en L o en U)' : outer ? 'Medidas por fuera. Calcula la fachada y el techo.' : 'Medidas interiores',
+    title: stairs ? 'Escalera' : outer ? 'Paredes exteriores' : closet ? 'Closet' : 'Habitación',
+    note: stairs ? 'Acércala a otra escalera para unirlas (en L o en U)' : outer ? 'Medidas por fuera. Calcula la fachada y el techo.' : closet ? 'Línea delgada: no suma m² de pared ni guardapolvo' : 'Medidas interiores',
     fields: [
       { key: 'len', label: 'Largo (horizontal)', unit: 'cm', value: 100, min: 1, max: 100000 },
       { key: 'wid', label: 'Ancho (vertical)', unit: 'cm', value: 100, min: 1, max: 100000 },
     ],
-    segments: stairs ? [floorChoice(null)] : outer ? [{
-      key: 'mode', value: 'rect', choices: [{ value: 'rect', label: 'Rectángulo' }, { value: 'walls', label: 'Pared a pared' }],
+    segments: stairs ? [floorChoice(null)] : outer || closet ? [{
+      key: 'mode', value: 'rect', choices: [{ value: 'rect', label: closet ? 'Habitación' : 'Rectángulo' }, { value: 'walls', label: closet ? 'Pared' : 'Pared a pared' }],
     }] : [],
     valid: (v) => !stairs || v.floor !== null,
     onChange: (v) => {
-      if (v.mode === 'walls') return setTimeout(() => { closeDialog(false); setTool('extwall'); });
+      if (v.mode === 'walls') return setTimeout(() => { closeDialog(false); setTool(closet ? 'closetwall' : 'extwall'); });
       ui.preview = { rect: rectFor(v) };
       render(ui);
     },
@@ -603,7 +606,7 @@ function startRect(tool) {
       const tr = M.addNode(r.x + r.w, r.y);
       const br = M.addNode(r.x + r.w, r.y + r.h);
       const bl = M.addNode(r.x, r.y + r.h);
-      const opts = { type: prefs.wallType, ...(outer ? { ext: true } : {}) };
+      const opts = { type: prefs.wallType, ...(outer ? { ext: true } : closet ? { closet: true } : {}) };
       M.addWall(tl, tr, r.w, opts);
       M.addWall(tr, br, r.h, opts);
       M.addWall(br, bl, r.w, opts);
@@ -623,7 +626,7 @@ function openWallPanel(w, wp) {
   // Espacio del lado que se tocó (o del otro, si por ahí no hay): su cara es la que lleva guardapolvo
   const faces = [w.a, w.b].map((n) => G.faces[G.faceOf.get(hkey(w.id, n))]);
   if (local(G.geo[w.id], wp).perp < (G.geo[w.id].o1 + G.geo[w.id].o2) / 2) faces.reverse();
-  const space = w.ext || faces[0] === faces[1] ? null : faces.find((f) => f.inner && !isExterior(f)) || null;
+  const space = w.ext || w.closet || faces[0] === faces[1] ? null : faces.find((f) => f.inner && !isExterior(f)) || null;
   const sideIn = (h) => (h.from === M.doc.walls[h.w.id].a ? 'a' : 'b');
   const mine = space?.hs.find((h) => h.w === w), bare0 = mine && w.noSkirt?.[sideIn(mine)];
   const skirt0 = !bare0 ? 'yes' : bare0 === true ? 'no' : 'some';
@@ -657,11 +660,11 @@ function openWallPanel(w, wp) {
   render(ui);
   const typeName = (t) => (t === 'albanileria' ? 'albañilería' : 'tabique');
   openMeasureDialog({
-    title: w.ext ? 'Pared exterior' : w.kind === 'half' ? 'Pared a media altura' : 'Pared',
+    title: w.closet ? 'Línea de closet' : w.ext ? 'Pared exterior' : w.kind === 'half' ? 'Pared a media altura' : 'Pared',
     fields: [
       { key: 'len', label: 'Largo', unit: 'cm', value: opts[part].len, min: 1, max: 100000 },
-      { key: 'height', label: 'Alto', unit: 'cm', value: M.wallHeight(w), min: 1, max: 10000 },
-      { key: 'thick', label: 'Grosor', unit: 'cm', value: M.wallThick(w), min: 1, max: 200 },
+      { key: 'height', label: 'Alto', unit: 'cm', value: M.wallHeight(w), min: 1, max: 10000, show: () => !w.closet },
+      { key: 'thick', label: 'Grosor', unit: 'cm', value: M.wallThick(w), min: 1, max: 200, show: () => !w.closet },
       {
         key: 'skirtLen', label: 'Guardapolvo', unit: 'cm', value: typeof bare0 === 'number' ? bare0 : null, min: 1, max: Math.max(opts.tramo.len, opts.full?.len || 0),
         show: (v) => !!space && !resized(v) && v.skirt === 'some',
@@ -682,13 +685,13 @@ function openWallPanel(w, wp) {
         ],
       },
       {
-        key: 'type', value: w.type, show: (v) => !resized(v), choices: [
+        key: 'type', value: w.type, show: (v) => !resized(v) && !w.closet, choices: [
           { value: 'tabique', label: 'Tabique' },
           { value: 'albanileria', label: 'Albañilería' },
         ],
       },
       {
-        key: 'kind', value: w.kind, show: (v) => !resized(v), choices: [
+        key: 'kind', value: w.kind, show: (v) => !resized(v) && !w.closet, choices: [
           { value: 'full', label: 'Completa' },
           { value: 'half', label: 'Media altura' },
         ],
@@ -709,6 +712,7 @@ function openWallPanel(w, wp) {
     ],
     info: (v) => {
       if (problem) return `<span class="warn">${problem}</span>`;
+      if (w.closet) return 'No suma m² de pared ni guardapolvo';
       // Pared suelta: cuentan sus dos caras
       const both = looseArea(w) === null ? 1 : 2;
       if (both === 2) {
@@ -780,7 +784,7 @@ function openWallPanel(w, wp) {
     },
     onCancel: () => { toolHint(); M.saveLocal(); redraw(); },
   });
-  setHint(`Pared de ${typeName(w.type)}`);
+  setHint(w.closet ? '' : `Pared de ${typeName(w.type)}`);
 }
 // ---------------- Medidas estándar ----------------
 function openStandards() {
@@ -801,6 +805,8 @@ function openStandards() {
       F('winH', 'Alto', 'Ventana'),
       F('vanoW', 'Ancho', 'Vano'),
       F('vanoH', 'Alto', 'Vano'),
+      F('cdoorW', 'Largo', 'Puerta de closet'),
+      F('cdoorH', 'Alto', 'Puerta de closet'),
     ],
     onOk: (v) => {
       for (const k of Object.keys(settings)) if (Number.isFinite(v[k])) settings[k] = v[k];
@@ -973,6 +979,8 @@ function startRoomDrag(sp, wp) {
 /** Habitación con otra metida adentro (o la de adentro): comparten paredes y se mueven juntas. */
 const isBuiltIn = (face) => {
   const twin = (f) => f.inner && f.hs.some((h) => h.w.twin);
+  // Separados por una línea de closet: son parte de la misma habitación
+  if (face.hs.some((h) => h.w.closet && G.faces[G.faceOf.get(hkey(h.w.id, h.to))].inner)) return true;
   return twin(face) || face.hs.some((h) => twin(G.faces[G.faceOf.get(hkey(h.w.id, h.to))]));
 };
 
@@ -1225,8 +1233,8 @@ function openOpeningPanel(o) {
   openMeasureDialog({
     title: NAMES[o.kind],
     fields: [
-      { key: 'w', label: 'Ancho', unit: 'cm', value: M.openW(o), min: 1, max: maxWidth(o) },
-      { key: 'h', label: 'Alto', unit: 'cm', value: M.openH(o), min: 1, max: Math.max(M.wallHeight(w), M.openH(o)) },
+      { key: 'w', label: o.kind === 'cdoor' ? 'Largo' : 'Ancho', unit: 'cm', value: M.openW(o), min: 1, max: maxWidth(o) },
+      { key: 'h', label: 'Alto', unit: 'cm', value: M.openH(o), min: 1, max: Math.max(M.wallHeight(w), M.openH(o)), show: () => !w.closet },
     ],
     segments: o.kind !== 'door' ? [] : [
       { key: 'hinge', label: 'Bisagra', value: o.hinge, choices: hinges },
@@ -1514,7 +1522,7 @@ let longPress = null;
 const LONG_MS = 550;
 
 function activeTool() {
-  if (['wall', 'half', 'extwall'].includes(ui.tool)) return wallTool;
+  if (['wall', 'half', 'extwall', 'closetwall'].includes(ui.tool)) return wallTool;
   if (ui.tool === 'erase') return eraseTool;
   if (ui.tool === 'text') return textTool;
   if (ui.tool === 'copy') return copyTool;

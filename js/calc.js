@@ -59,6 +59,7 @@ function behindStairs(h, seen) {
 
 /** Superficie y guardapolvo de una media-pared. */
 function faceOfWall(face, i, height) {
+  if (face.hs[i].w.closet) return { area: 0, skirting: 0 };
   const h = face.hs[i], w = h.w, H = height ?? wallHeight(w), L = G.geo[w.id].len;
   const seen = visible(face, i), len = Math.max(0, seen[1] - seen[0]);
   const stairs = behindStairs(h, seen);
@@ -164,7 +165,7 @@ export function summary() {
     const around = isExterior(face) ? null : list.filter((r) => !isExterior(r.face) && comp[r.face.hs[0].from] !== comp[n] && test.every((p) => pointInPoly(p, r.face.poly)))
       .sort((p, q) => p.face.area - q.face.area)[0];
     if (!around) {
-      face.hs.forEach((h, i) => { if (isLoose(h.w)) (h.w.ext ? addFacade : addOutside)(h, faceOfWall(face, i).area); });
+      face.hs.forEach((h, i) => { if (isLoose(h.w) && !h.w.closet) (h.w.ext ? addFacade : addOutside)(h, faceOfWall(face, i).area); });
       continue;
     }
     owner.set(face, rows.get(around.face));

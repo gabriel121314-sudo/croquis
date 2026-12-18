@@ -10,6 +10,7 @@ export const DEFAULTS = {
   doorW: 80, doorH: 200,
   winW: 100, winH: 100,
   vanoW: 80, vanoH: 200,
+  cdoorW: 150, cdoorH: 200, // puerta de closet
 };
 
 function load(key) {

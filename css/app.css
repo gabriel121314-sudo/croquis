@@ -35,6 +35,12 @@ html, body {
 /* ---------- Dibujo ---------- */
 .wall-outline { fill: none; stroke: #1b1b1b; stroke-width: 3px; vector-effect: non-scaling-stroke; stroke-linejoin: miter; }
 .wall-fill { stroke: none; }
+.closet-line { stroke: #1b1b1b; stroke-width: 1.3px; vector-effect: non-scaling-stroke; }
+.closet-line.selected { stroke: var(--accent); stroke-width: 5px; }
+.closet-line.erase-target { stroke: #d93025; stroke-width: 6px; }
+.lock-mode .closet-line { stroke: #4a90e2; }
+.lock-mode .closet-line.fixed { stroke: #000; }
+.op-closet { fill: #f3c47e; stroke: #8a5a14; stroke-width: 1.3px; vector-effect: non-scaling-stroke; }
 .wall-fill.tab { fill: #fff; }
 .wall-fill.alb { fill: url(#hatch); }
 .wall-fill.half.tab { fill: #d4d4d4; }
@@ -70,6 +76,9 @@ html, body {
 .op-gap.draft { fill: #cfe3ff; }
 .op-line { fill: none; stroke: #1b1b1b; stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
 .op-thin { fill: none; stroke: #1b1b1b; stroke-width: 1.3px; vector-effect: non-scaling-stroke; }
+/* Puertas: hoja delgada y arco punteado tenue, para no competir con las medidas */
+.op-leaf { fill: none; stroke: #8a8a8a; stroke-width: 1.4px; vector-effect: non-scaling-stroke; }
+.op-arc { fill: none; stroke: #b5b5b5; stroke-width: 1.1px; stroke-dasharray: 2 5; vector-effect: non-scaling-stroke; }
 .op-dash { fill: none; stroke: #1b1b1b; stroke-width: 1.6px; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
 /* Marcas de wincha */
 .mark-line { stroke: #d9660a; stroke-width: 3px; vector-effect: non-scaling-stroke; fill: none; }
@@ -102,9 +111,9 @@ html, body {
 .lock-arc { fill: none; stroke: #111; }
 .anchor-dot { fill: #fff; stroke: #111; }
 /* Con la herramienta Candado todo se ve azul y lo fijado, negro */
-.lock-mode .wall-outline, .lock-mode .op-line, .lock-mode .op-thin, .lock-mode .op-dash { stroke: #4a90e2; }
+.lock-mode .wall-outline, .lock-mode .op-line, .lock-mode .op-thin, .lock-mode .op-dash, .lock-mode .op-leaf, .lock-mode .op-arc { stroke: #4a90e2; }
 .lock-mode .wall-label { fill: #4a90e2; }
-.lock-mode .wall-outline.fixed, .lock-mode .fixed .op-line, .lock-mode .fixed .op-thin, .lock-mode .fixed .op-dash { stroke: #000; }
+.lock-mode .wall-outline.fixed, .lock-mode .fixed .op-line, .lock-mode .fixed .op-thin, .lock-mode .fixed .op-dash, .lock-mode .fixed .op-leaf, .lock-mode .fixed .op-arc { stroke: #000; }
 .lock-mode .wall-label.fixed { fill: #000; }
 
 /* ---------- Barra de herramientas ---------- */
@@ -130,6 +139,10 @@ html, body {
   #toolbar { gap: 1px; }
   #toolbar .tool-btn { min-height: 46px; gap: 1px; }
   #toolbar .tool-btn svg { width: 24px; height: 24px; }
+}
+@media (max-height: 810px) {
+  #toolbar .tool-btn { min-height: 43px; }
+  #toolbar .tool-btn svg { width: 21px; height: 21px; }
 }
 #toolbar .sep { height: 2px; background: rgba(255,255,255,.18); margin: 4px 4px; flex: none; }
 

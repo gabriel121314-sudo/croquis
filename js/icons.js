@@ -9,6 +9,8 @@ export const ICONS = {
   half: wrap('<rect x="2.5" y="10" width="19" height="5" stroke-width="1.8" fill="currentColor" fill-opacity=".35"/><path d="M2.5 6v13M21.5 6v13" stroke-width="1.6"/><path d="M6 6h12" stroke-dasharray="2 2" stroke-width="1.4"/>'),
   door: wrap('<path d="M2 20h3M19 20h3" stroke-width="3"/><path d="M5 20V6" stroke-width="2.2"/><path d="M5 6a14 14 0 0 1 14 14" stroke-width="1.5"/>'),
   window: wrap('<path d="M2 12h3M19 12h3" stroke-width="5" stroke-linecap="butt"/><rect x="5" y="9.5" width="14" height="5" stroke-width="1.4"/><path d="M5 12h14" stroke-width="1.4"/>'),
+  closet: wrap('<rect x="4" y="4" width="16" height="16" stroke-width="1.2"/><path d="M8 8h8M12 8v3M8.5 15l3.5-4 3.5 4Z" stroke-width="1.3"/>'),
+  cdoor: wrap('<rect x="2.5" y="7.5" width="11" height="4.5" stroke-width="1.6"/><rect x="10.5" y="12" width="11" height="4.5" stroke-width="1.6"/>'),
   vano: wrap('<path d="M2 12h4M18 12h4" stroke-width="5" stroke-linecap="butt"/><path d="M7.5 12h9" stroke-dasharray="2 2.2" stroke-width="1.6"/>'),
   tape: wrap('<path d="M4 15V9.5A5.5 5.5 0 0 1 9.5 4h1A5.5 5.5 0 0 1 16 9.5V15Z"/><circle cx="10" cy="9.8" r="2.2"/><path d="M4 15h17v4" /><path d="M8 15v3M12 15v2M16 15v3" stroke-width="1.5"/>'),
   rotate: wrap('<rect x="3" y="12" width="12" height="8" stroke-width="2"/><path d="M9 7a7 7 0 0 1 11 5.5"/><path d="m17 10.5 3 3 2.5-3.4"/>'),

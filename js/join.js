@@ -13,7 +13,7 @@ import { sub, add, mul, dist, cross, norm, projSeg } from './geom.js';
 const dot = (p, q) => p.x * q.x + p.y * q.y;
 const ALIGNED = 0.06; // cm: se considera exactamente en su lugar
 
-const pick = ({ kind, type, thick, height }) => ({ kind, type, thick, height });
+const pick = ({ kind, type, thick, height, closet }) => ({ kind, type, thick, height, closet });
 
 /** Deja las esquinas de una habitación suelta en su cara interior, con el grosor hacia afuera. */
 export function normalize(face) {
@@ -220,6 +220,7 @@ function mergeWalls(h, k, n, T) {
   const hp = pick(h), kp = pick(k);
   const thick = h.thick != null || k.thick != null ? Math.max(wallThick(h), wallThick(k)) : null;
   if (calcThick(h) > calcThick(k) + 0.01) k.type = h.type;
+  if (!h.closet) delete k.closet; // una pared de verdad manda sobre una línea de closet
   k.thick = thick;
   if (Math.abs(calcThick(k) - T) > 0.01) k.mt = T;
   if (k.kind === 'half' && h.kind !== 'half') { k.kind = h.kind; k.height = h.height; }
