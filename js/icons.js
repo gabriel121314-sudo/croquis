@@ -14,6 +14,7 @@ export const ICONS = {
   rotate: wrap('<rect x="3" y="12" width="12" height="8" stroke-width="2"/><path d="M9 7a7 7 0 0 1 11 5.5"/><path d="m17 10.5 3 3 2.5-3.4"/>'),
   lock: wrap('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/><path d="M12 15v2"/>'),
   text: wrap('<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>', 'stroke-width="2.4"'),
+  ext: wrap('<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10" stroke-width="3"/>'),
   room: wrap('<rect x="3" y="4" width="18" height="16" stroke-width="3.2"/><path d="M8 12h8M12 8v8" stroke-width="1.4"/>'),
   stairs: wrap('<path d="M3 20v-4h4.5v-4H12V8h4.5V4H21v16Z"/>'),
   typeTab: wrap('<rect x="2" y="8" width="20" height="8" stroke-width="2"/>'),

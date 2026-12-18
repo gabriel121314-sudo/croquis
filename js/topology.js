@@ -72,7 +72,7 @@ export function rebuild() {
     let o1, o2, roomSide = 0;
     if (li && !ri) roomSide = 1;
     else if (ri && !li) roomSide = -1;
-    if (w.off == null && (li || ri)) w.off = -roomSide;
+    if (w.off == null && (li || ri)) w.off = w.ext ? roomSide : -roomSide;
     ({ o1, o2 } = sideOffsets(w));
     const { o1: m1, o2: m2 } = sideOffsets(w, calcThick(w)); // caras con que se mide
     // Pared entre dos espacios distintos (no una pared suelta dentro de uno solo)

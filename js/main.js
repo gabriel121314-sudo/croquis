@@ -3,7 +3,7 @@ import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
 import { G, hkey, wallAt, rebuild, bodyAt, bodyAcross } from './topology.js';
-import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
+import { syncRooms, roomAt, roomFaces, setRoomName, isExterior } from './rooms.js';
 import { detachRoom, movingNodes, isRoomFixed } from './move.js';
 import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, markPoint, local } from './openings.js';
 import { choices, movable, canChooseShift, applyLength, takeState, putState } from './resize.js';
@@ -11,7 +11,8 @@ import { normalize, snapRoom, fuse, eraseWall, ghostAt, ghostList, restoreGhost 
 import { stairList, groupOf, stairCenter, addStair, stairAt, joinTouching, separate, deleteStair, resizeStair, turnStair, snapStairs, stairCorners, stairEdgeAt, freeSide } from './stairs.js';
 import { looseArea } from './calc.js';
 import { buildPdf } from './pdf.js';
-import { pieceAt, uniteCrossings } from './cross.js';
+import { pieceAt, uniteCrossings, joinInside } from './cross.js';
+import { pullGroup, attachGroup } from './attach.js';
 import { pickArea, shiftTo, covers, paste } from './copy.js';
 import { putSketch, getSketch, deleteSketch, listSketches } from './store.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
@@ -120,6 +121,7 @@ function setupToolbar() {
       { id: 'wall', label: 'Pared', icon: 'wall', kind: 'tool' },
       { id: 'half', label: 'Media altura', icon: 'half', kind: 'tool' },
       { id: 'room', label: 'Habitación', icon: 'room', kind: 'tool' },
+      { id: 'ext', label: 'Exterior', icon: 'ext', kind: 'tool' },
       { id: 'door', label: 'Puerta', icon: 'door', kind: 'tool' },
       { id: 'win', label: 'Ventana', icon: 'window', kind: 'tool' },
       { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
@@ -144,7 +146,7 @@ function setupToolbar() {
       { id: 'std', label: 'Estándar', icon: 'settings', kind: 'action', onClick: openStandards },
     ],
     onTool: (id) => {
-      if (id === 'room' || id === 'stairs') return startRect(id);
+      if (id === 'room' || id === 'stairs' || id === 'ext') return startRect(id);
       setTool(id === 'hand' ? null : id);
     },
   });
@@ -153,6 +155,7 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
+  buttons.ext.classList.toggle('active', ui.tool === 'ext' || ui.tool === 'extwall');
   for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'stairs', 'text', 'rotate', 'lock', 'copy', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
@@ -173,8 +176,8 @@ function setTool(t) {
 }
 
 function toolHint() {
-  if (ui.tool === 'wall' || ui.tool === 'half') {
-    const pre = ui.tool === 'half' ? 'Media altura: ' : '';
+  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
+    const pre = ui.tool === 'half' ? 'Media altura: ' : ui.tool === 'extwall' ? 'Pared exterior: ' : '';
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
       : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas; también puedes partir de una marca.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
@@ -339,6 +342,22 @@ function wallBodyAt(p, tol, excludeNode, from) {
   return best;
 }
 
+/** Paredes que cruza un rayo, si alguna queda cerca de donde se soltó el dedo: medida hasta su cara. */
+function gapToWall(start, dir, end, ext, skip) {
+  let best = null;
+  for (const id in G.geo) {
+    const g = G.geo[id], den = cross(dir, g.u);
+    if (skip.includes(id) || Math.abs(den) < 0.2) continue;
+    const v = sub(g.A, start), t = cross(v, g.u) / den, s = cross(v, dir) / den;
+    const d = dist(end, add(start, mul(dir, t)));
+    if (t < 1 || s < 0 || s > g.len || d > px(60)) continue;
+    if (!best || d < best.d) best = { d, gap: Math.round((t - ext - bodyAcross(g, mul(dir, -1))) * 10) / 10 };
+  }
+  return best && best.gap > 0 ? best.gap : null;
+}
+
+const wallOpts = () => ({ type: prefs.wallType, kind: wallKind(), ...(ui.tool === 'extwall' ? { ext: true } : {}) });
+const wallTitle = (normal, half, ext) => (ui.tool === 'extwall' ? ext : ui.tool === 'half' ? half : normal);
 const wallKind = () => (ui.tool === 'half' ? 'half' : 'full');
 
 // ---------------- Herramienta pared ----------------
@@ -444,17 +463,18 @@ function openNewWall(p, end) {
   const ext = startBody(p, dir); // la medida empieza donde termina la pared existente
   const from = add(p.start, mul(dir, ext));
   // De esquina a esquina: se propone la medida que falta
-  const gap = target ? Math.round((dist(p.start, target) - ext - anchorBody(target, mul(dir, -1))) * 10) / 10 : null;
+  const gap = target ? Math.round((dist(p.start, target) - ext - anchorBody(target, mul(dir, -1))) * 10) / 10
+    : gapToWall(p.start, dir, end, ext, [p.startWall, ...(p.startNode ? M.wallsAt(p.startNode).map((w) => w.id) : [])]);
   const showPreview = (v) => {
     if (v.len > 0) ui.preview = { start: from, end: add(from, mul(dir, v.len)), thick: t, label: fmtLen(v.len) };
     else ui.preview = { start: p.start, end: add(p.start, mul(dir, Math.max(dist(p.start, end), 1))) };
     render(ui);
   };
 
-  const kind = wallKind();
+  const opts = wallOpts();
   setHint('Escribe el largo de la pared');
   openMeasureDialog({
-    title: kind === 'half' ? 'Pared a media altura' : 'Nueva pared',
+    title: wallTitle('Nueva pared', 'Pared a media altura', 'Pared exterior'),
     note: gap > 0 ? 'Medida entre los dos puntos. Cámbiala si mediste otra cosa.' : '',
     fields: [{ key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 }],
     onChange: showPreview,
@@ -462,7 +482,7 @@ function openNewWall(p, end) {
       M.checkpoint();
       let a = p.startNode;
       if (!a) a = p.startWall && M.doc.walls[p.startWall] ? M.splitWall(p.startWall, p.start) : M.addNode(p.start.x, p.start.y);
-      placeWall(p.start, a, ext, dir, v.len, { type: prefs.wallType, kind });
+      placeWall(p.start, a, ext, dir, v.len, opts);
       ui.preview = null;
       toolHint();
       changed();
@@ -490,7 +510,7 @@ function openContinue(nodeId, dragEnd) {
     angle = Math.round((180 - Math.abs(turn)) * 10) / 10;
     gap = Math.round((dist(start, target) - anchorBody(target, mul(exact, -1))) * 10) / 10;
     if (overlaps(nodeId, exact) || angle < 1) { exact = null; gap = null; angle = 90; }
-  }
+  } else if (dragEnd) gap = gapToWall(start, rotate(info.dir, side === 'left' ? -90 : 90), dragEnd, 0, [info.wall.id]);
 
   const dirFor = (v) => {
     if (exact && !v.touched.has('angle') && !v.touched.has('side')) return exact;    const turn = 180 - v.angle; // ángulo entre paredes: 180 = sigue recto
@@ -504,10 +524,10 @@ function openContinue(nodeId, dragEnd) {
     render(ui);
   };
 
-  const kind = wallKind();
+  const opts = wallOpts();
   setHint('Escribe el largo y el ángulo');
   openMeasureDialog({
-    title: kind === 'half' ? 'Seguir (media altura)' : 'Seguir pared',
+    title: wallTitle('Seguir pared', 'Seguir (media altura)', 'Seguir exterior'),
     note: gap > 0 ? 'Medidas hasta el punto elegido. Cámbialas si mediste otra cosa.' : '90° = esquina recta · 180° = sigue derecho',
     fields: [
       { key: 'len', label: 'Largo', unit: 'cm', value: gap > 0 ? gap : null, min: 1, max: 100000 },
@@ -522,7 +542,7 @@ function openContinue(nodeId, dragEnd) {
     onChange: showPreview,
     onOk: (v) => {
       M.checkpoint();
-      placeWall(start, nodeId, 0, dirFor(v), v.len, { type: prefs.wallType, kind });
+      placeWall(start, nodeId, 0, dirFor(v), v.len, opts);
       ui.preview = null;
       toolHint();
       changed();
@@ -537,7 +557,7 @@ const floorChoice = (value) => ({
 });
 
 function startRect(tool) {
-  const stairs = tool === 'stairs';
+  const stairs = tool === 'stairs', outer = tool === 'ext';
   wallTool.reset();
   copyTool.reset();
   ui.tool = tool;
@@ -548,7 +568,7 @@ function startRect(tool) {
   // Centro del área visible que no tapa el panel de medidas
   const W = svg.clientWidth - (svg.clientWidth > 700 ? 300 : 0);
   const c = toWorld({ x: left + (W - left) / 2, y: H / 2 });
-  const t = stairs ? 0 : newWallThick();
+  const t = stairs || outer ? 0 : newWallThick();
   // Una escalera nueva no se pone encima de otra
   if (stairs) for (let s; (s = stairAt(c));) c.x = s.x + s.w + 80;
 
@@ -558,17 +578,23 @@ function startRect(tool) {
   };
   const finish = () => { ui.preview = null; ui.tool = null; toolHint(); redraw(); };
 
-  setHint(stairs ? 'Escribe el largo y el ancho de la escalera' : 'Escribe el largo y el ancho interiores');
+  setHint(stairs ? 'Escribe el largo y el ancho de la escalera' : outer ? 'Escribe el largo y el ancho de la casa, medidos por fuera' : 'Escribe el largo y el ancho interiores');
   openMeasureDialog({
-    title: stairs ? 'Escalera' : 'Habitación',
-    note: stairs ? 'Acércala a otra escalera para unirlas (en L o en U)' : 'Medidas interiores',
+    title: stairs ? 'Escalera' : outer ? 'Paredes exteriores' : 'Habitación',
+    note: stairs ? 'Acércala a otra escalera para unirlas (en L o en U)' : outer ? 'Medidas por fuera. Calcula la fachada y el techo.' : 'Medidas interiores',
     fields: [
       { key: 'len', label: 'Largo (horizontal)', unit: 'cm', value: 100, min: 1, max: 100000 },
       { key: 'wid', label: 'Ancho (vertical)', unit: 'cm', value: 100, min: 1, max: 100000 },
     ],
-    segments: stairs ? [floorChoice(null)] : [],
+    segments: stairs ? [floorChoice(null)] : outer ? [{
+      key: 'mode', value: 'rect', choices: [{ value: 'rect', label: 'Rectángulo' }, { value: 'walls', label: 'Pared a pared' }],
+    }] : [],
     valid: (v) => !stairs || v.floor !== null,
-    onChange: (v) => { ui.preview = { rect: rectFor(v) }; render(ui); },
+    onChange: (v) => {
+      if (v.mode === 'walls') return setTimeout(() => { closeDialog(false); setTool('extwall'); });
+      ui.preview = { rect: rectFor(v) };
+      render(ui);
+    },
     onOk: (v) => {
       const r = rectFor(v);
       M.checkpoint();
@@ -577,11 +603,11 @@ function startRect(tool) {
       const tr = M.addNode(r.x + r.w, r.y);
       const br = M.addNode(r.x + r.w, r.y + r.h);
       const bl = M.addNode(r.x, r.y + r.h);
-      const type = prefs.wallType;
-      M.addWall(tl, tr, r.w, { type });
-      M.addWall(tr, br, r.h, { type });
-      M.addWall(br, bl, r.w, { type });
-      M.addWall(bl, tl, r.h, { type });
+      const opts = { type: prefs.wallType, ...(outer ? { ext: true } : {}) };
+      M.addWall(tl, tr, r.w, opts);
+      M.addWall(tr, br, r.h, opts);
+      M.addWall(br, bl, r.w, opts);
+      M.addWall(bl, tl, r.h, opts);
       ui.preview = null; ui.tool = null; toolHint();
       changed();
     },
@@ -594,6 +620,14 @@ function openWallPanel(w, wp) {
   const opts = choices(w, wp);
   const state = takeState();
   const selOf = (v) => opts[v.part];
+  // Espacio del lado que se tocó (o del otro, si por ahí no hay): su cara es la que lleva guardapolvo
+  const faces = [w.a, w.b].map((n) => G.faces[G.faceOf.get(hkey(w.id, n))]);
+  if (local(G.geo[w.id], wp).perp < (G.geo[w.id].o1 + G.geo[w.id].o2) / 2) faces.reverse();
+  const space = w.ext || faces[0] === faces[1] ? null : faces.find((f) => f.inner && !isExterior(f)) || null;
+  const sideIn = (h) => (h.from === M.doc.walls[h.w.id].a ? 'a' : 'b');
+  const mine = space?.hs.find((h) => h.w === w), bare0 = mine && w.noSkirt?.[sideIn(mine)];
+  const skirt0 = !bare0 ? 'yes' : bare0 === true ? 'no' : 'some';
+  let skirtSeen = skirt0;
   const cm = (n) => String(n).replace('.', ',');
   let part = opts.touched;   // 'tramo' | 'full' (pared completa, si está cortada por otras)
   let problem = '';          // por qué no se puede aplicar el largo escrito
@@ -623,11 +657,15 @@ function openWallPanel(w, wp) {
   render(ui);
   const typeName = (t) => (t === 'albanileria' ? 'albañilería' : 'tabique');
   openMeasureDialog({
-    title: w.kind === 'half' ? 'Pared a media altura' : 'Pared',
+    title: w.ext ? 'Pared exterior' : w.kind === 'half' ? 'Pared a media altura' : 'Pared',
     fields: [
       { key: 'len', label: 'Largo', unit: 'cm', value: opts[part].len, min: 1, max: 100000 },
       { key: 'height', label: 'Alto', unit: 'cm', value: M.wallHeight(w), min: 1, max: 10000 },
       { key: 'thick', label: 'Grosor', unit: 'cm', value: M.wallThick(w), min: 1, max: 200 },
+      {
+        key: 'skirtLen', label: 'Guardapolvo', unit: 'cm', value: typeof bare0 === 'number' ? bare0 : null, min: 1, max: Math.max(opts.tramo.len, opts.full?.len || 0),
+        show: (v) => !!space && !resized(v) && v.skirt === 'some',
+      },
     ],
     segments: [
       { key: 'keep', label: '¿Qué esquina queda fija?', value: keep0, choices: corners, show: (v) => resized(v) && !isFixed(selOf(v)) && can[0] && can[1] },
@@ -655,6 +693,19 @@ function openWallPanel(w, wp) {
           { value: 'half', label: 'Media altura' },
         ],
       },
+      {
+        key: 'skirt', label: 'Guardapolvo', value: skirt0, show: (v) => !!space && !resized(v), choices: [
+          { value: 'yes', label: 'Lleva' },
+          { value: 'some', label: 'Un tramo' },
+          { value: 'no', label: 'No lleva' },
+        ],
+      },
+      {
+        key: 'skirtAll', label: 'Aplicar el guardapolvo a', value: 'one', show: (v) => !!space && !resized(v) && v.touched.has('skirt') && v.skirt !== 'some', choices: [
+          { value: 'one', label: 'Esta pared' },
+          { value: 'all', label: 'Todo el espacio' },
+        ],
+      },
     ],
     info: (v) => {
       if (problem) return `<span class="warn">${problem}</span>`;
@@ -676,6 +727,7 @@ function openWallPanel(w, wp) {
       if (v.touched.has('kind') && !v.touched.has('height') && w.height == null) {
         api.setField('height', v.kind === 'half' ? settings.halfHeight : settings.wallHeight);
       }
+      if (v.skirt !== skirtSeen) { skirtSeen = v.skirt; api.focus(v.skirt === 'some' ? 'skirtLen' : 'len'); }
       putState(state);
       rebuild();
       if (v.part !== part) { part = v.part; v.len = opts[part].len; api.setField('len', v.len); }
@@ -709,6 +761,19 @@ function openWallPanel(w, wp) {
         if (v.touched.has('kind')) cur.kind = v.kind;
         if (v.touched.has('thick')) cur.thick = v.thick;
         if (v.touched.has('height')) cur.height = v.height;
+      }
+      if (space && !resized(v) && v.skirt === 'some' && (v.touched.has('skirt') || v.touched.has('skirtLen'))) {
+        let rest = v.skirtLen;
+        for (const h of space.hs.filter((x) => sel.walls.includes(x.w.id))) {
+          const cur = M.doc.walls[h.w.id], part = Math.min(rest, cur.len);
+          M.setSkirt(cur, sideIn(h), part);
+          rest -= part;
+        }
+      } else if (space && v.touched.has('skirt')) {
+        for (const h of space.hs) {
+          const cur = M.doc.walls[h.w.id];
+          if (cur && (v.skirtAll === 'all' || sel.walls.includes(cur.id))) M.setSkirt(cur, sideIn(h), v.skirt === 'yes');
+        }
       }
       toolHint();
       changed();
@@ -900,8 +965,63 @@ function startTextDrag(sp, wp) {
 function startRoomDrag(sp, wp) {
   const rf = roomAt(wp);
   if (!rf) return null;
+  if (isBuiltIn(rf.face)) return startGroupDrag(sp, wp, connected(rf.face.hs[0].from));
   if (isRoomFixed(rf.face)) return { type: 'pan', last: sp, downS: sp, fixedRoom: true };
   return { type: 'move', roomId: rf.room.id, downS: sp, w0: wp, ids: [], texts: [], orig: {}, moved: false };
+}
+
+/** Habitación con otra metida adentro (o la de adentro): comparten paredes y se mueven juntas. */
+const isBuiltIn = (face) => {
+  const twin = (f) => f.inner && f.hs.some((h) => h.w.twin);
+  return twin(face) || face.hs.some((h) => twin(G.faces[G.faceOf.get(hkey(h.w.id, h.to))]));
+};
+
+/** Todas las esquinas unidas por paredes a la esquina n. */
+function connected(n) {
+  const set = new Set([n]);
+  for (const x of set) for (const h of G.star[x] || []) set.add(h.to);
+  return set;
+}
+const boxIn = (nodes) => {
+  const P = [...nodes].map((n) => M.doc.nodes[n]), xs = P.map((p) => p.x), ys = P.map((p) => p.y);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+};
+const inBox = (p, b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1;
+
+/** Paredes que no cierran un espacio: se toman de una pared, o tocando entre ellas. */
+function openGroupAt(wp) {
+  const borders = (w) => [w.a, w.b].some((n) => G.faces[G.faceOf.get(hkey(w.id, n))].inner);
+  const w = findWall(wp);
+  if (w) return borders(w) ? null : connected(w.a);
+  const rf = roomAt(wp), size = (b) => (b.x1 - b.x0) * (b.y1 - b.y0); // gana lo más chico: el grupo o la habitación
+  const done = new Set();
+  for (const x of M.wallList()) {
+    if (done.has(x.a)) continue;
+    const set = connected(x.a);
+    set.forEach((n) => done.add(n));
+    const walls = M.wallList().filter((q) => set.has(q.a));
+    if (walls.length > 1 && !walls.some(borders) && inBox(wp, boxIn(set)) && (!rf || size(boxIn(set)) < rf.face.area)) return set;
+  }
+  return null;
+}
+const isGroupFixed = (nodes) => [...nodes].some((n) => M.doc.nodes[n].fixed) || M.wallList().some((w) => w.fixed && nodes.has(w.a));
+
+function startGroupDrag(sp, wp, nodes) {
+  if (!nodes) return null;
+  if (isGroupFixed(nodes)) return { type: 'pan', last: sp, downS: sp, fixedRoom: true };
+  return { type: 'move', group: nodes, downS: sp, w0: wp, ids: [], texts: [], orig: {}, moved: false };
+}
+
+/** Anota lo que va con un grupo de paredes: lo que está dentro de sus espacios o entre ellas. */
+function prepareGroup(g) {
+  const b = boxIn(g.group);
+  const inside = (p) => { const r = roomAt(p); return r ? r.face.hs.every((h) => g.group.has(h.from)) : inBox(p, b); };
+  g.ids = [...g.group];
+  g.texts = Object.values(M.doc.texts).filter(inside).map((t) => t.id);
+  g.stairs = [...new Set(stairList().filter((s) => inside(stairCenter(s))).flatMap(groupOf))].map((s) => s.id);
+  g.points = Object.values(M.doc.ghosts).filter((q) => inside({ x: (q.A.x + q.B.x) / 2, y: (q.A.y + q.B.y) / 2 })).flatMap((q) => [q.A, q.B]);
+  g.points0 = g.points.map((p) => ({ ...p }));
+  for (const [ids, from] of [[g.ids, M.doc.nodes], [g.texts, M.doc.texts], [g.stairs, M.doc.stairs]]) for (const id of ids) g.orig[id] = { x: from[id].x, y: from[id].y };
 }
 
 /** Arrastrar una escalera, junto con las que estén unidas a ella. */
@@ -951,6 +1071,7 @@ function moveDrag(g, sp) {
     if (dist(sp, g.downS) < 12) return;
     g.moved = true;
     M.checkpoint();
+    if (g.group) prepareGroup(g);
     if (g.roomId) { prepareRoomDrag(g); ui.selectedRoom = g.roomId; }
   }
   const wp = toWorld(sp);
@@ -973,7 +1094,33 @@ function moveDrag(g, sp) {
   if (g.stair) snap = snapStairs(g.stairs.map((id) => M.doc.stairs[id]), px(14));
   else if (g.walls) { rebuild(); const face = dragFace(g); snap = face && snapRoom(face, g.walls, px(24), px(10)); }
   if (snap) place(dx + snap.x, dy + snap.y);
+  if (g.group) {
+    rebuild();
+    const s = pullGroup(g.group, px(24), px(16));
+    g.mark = s?.mark;
+    if (s) place(dx + s.x, dy + s.y);
+  }
+  if (g.walls) {
+    // Una marca del flexómetro atrae la esquina interior de la habitación, a lo largo de su pared
+    if (snap) rebuild();
+    const s = markPull(g);
+    g.mark = s?.id;
+    if (s) place(dx + (snap?.x || 0) + s.x, dy + (snap?.y || 0) + s.y);
+  }
   render(ui);
+}
+function markPull(g) {
+  const face = dragFace(g);
+  let best = null;
+  for (const m of face ? Object.values(M.doc.marks) : []) {
+    if (g.walls.has(m.wall) || !G.geo[m.wall]) continue;
+    const P = markPoint(m), { u, n, t } = G.geo[m.wall];
+    for (const c of face.clear) {
+      const v = sub(P, c), k = v.x * u.x + v.y * u.y;
+      if (Math.abs(k) < px(24) && Math.abs(v.x * n.x + v.y * n.y) < px(24) + t * 2 && (!best || Math.abs(k) < Math.abs(best.k))) best = { id: m.id, k, x: u.x * k, y: u.y * k };
+    }
+  }
+  return best;
 }
 const dragFace = (g) => roomFaces().find((rf) => rf.room.id === g.roomId)?.face;
 
@@ -981,10 +1128,16 @@ function endDrag(g) {
   ui.selectedRoom = null;
   if (!g.moved) return;
   if (g.stair && joinTouching(M.doc.stairs[g.stair])) toast('Escaleras unidas');
+  if (g.group) {
+    if (g.mark) delete M.doc.marks[g.mark];
+    if (attachGroup(g.group)) { toast('Paredes unidas'); return changed(); }
+  }
   if (g.walls) {
+    if (g.mark) delete M.doc.marks[g.mark]; // la marca ya cumplió su función
     rebuild();
-    const face = dragFace(g);
-    if (face && fuse(face, g.walls)) toast('Habitaciones unidas');
+    let face = dragFace(g);
+    if (face && fuse(face, g.walls)) { toast('Habitaciones unidas'); syncRooms(); face = dragFace(g); }
+    if (face && joinInside(M.doc.rooms[g.roomId], face)) toast('La habitación quedó dentro de la otra');
   }
   changed({ prompt: false });
 }
@@ -1156,12 +1309,13 @@ const rotateTool = {
       return changed({ prompt: false });
     }
     const rf = roomAt(wp);
-    if (!rf) return toast('Toca dentro de una habitación o una escalera');
-    if (isRoomFixed(rf.face)) return toast('Habitación fijada: suéltala con el Candado para girarla');
+    const group = openGroupAt(wp) || (rf && isBuiltIn(rf.face) ? connected(rf.face.hs[0].from) : null);
+    if (!rf && !group) return toast('Toca dentro de una habitación o una escalera');
+    if (group ? isGroupFixed(group) : isRoomFixed(rf.face)) return toast('Habitación fijada: suéltala con el Candado para girarla');
     M.checkpoint();
-    const g = { roomId: rf.room.id, ids: [], texts: [], stairs: [], points: [], orig: {} };
-    prepareRoomDrag(g);
-    const P = roomFaces().find((x) => x.room.id === g.roomId).face.poly;
+    const g = { roomId: rf?.room.id, group, ids: [], texts: [], stairs: [], points: [], orig: {} };
+    if (group) prepareGroup(g); else prepareRoomDrag(g);
+    const P = group ? g.ids.map((id) => M.doc.nodes[id]) : roomFaces().find((x) => x.room.id === g.roomId).face.poly;
     const mid = (k) => (Math.min(...P.map((p) => p[k])) + Math.max(...P.map((p) => p[k]))) / 2;
     const cx = mid('x'), cy = mid('y');
     for (const o of [...g.ids.map((id) => M.doc.nodes[id]), ...g.texts.map((id) => M.doc.texts[id]), ...g.points]) {
@@ -1360,7 +1514,7 @@ let longPress = null;
 const LONG_MS = 550;
 
 function activeTool() {
-  if (ui.tool === 'wall' || ui.tool === 'half') return wallTool;
+  if (['wall', 'half', 'extwall'].includes(ui.tool)) return wallTool;
   if (ui.tool === 'erase') return eraseTool;
   if (ui.tool === 'text') return textTool;
   if (ui.tool === 'copy') return copyTool;
@@ -1429,7 +1583,7 @@ svg.addEventListener('pointerdown', (e) => {
   startLongPress(sp);
   if (!activeTool()) {
     // Mover: arrastrar un texto, una habitación, o la hoja si se toca fuera de ellos
-    gesture = startTextDrag(sp, toWorld(sp)) || startOpeningDrag(sp, toWorld(sp)) || startStairDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
+    gesture = startTextDrag(sp, toWorld(sp)) || startOpeningDrag(sp, toWorld(sp)) || startStairDrag(sp, toWorld(sp)) || startGroupDrag(sp, toWorld(sp), openGroupAt(toWorld(sp))) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
     return;
   }
   gesture = { type: 'tool' };

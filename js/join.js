@@ -4,8 +4,9 @@
 // medidas interiores de ambas habitaciones no cambian: se juntan dejando ese grosor entre
 // sus caras. La pared compartida recuerda en `own` cómo era la pared de cada habitación,
 // para devolvérsela si después se separan (move.js).
-import { doc, wallThick, calcThick, wallsAt, splitWall, moveNode, attachedTo, openW, grab, attach, deleteWall } from './model.js';
+import { doc, wallThick, calcThick, wallsAt, splitWall, moveNode, attachedTo, openW, grab, attach, deleteWall, mergeSkirt } from './model.js';
 import { G, hkey, rebuild, faceLine, simpleFace, faceCorner, sideOffsets, setFace } from './topology.js';
+import { isExterior, roomFaces, roomCenter, pointInPoly } from './rooms.js';
 import { span, freeSpot } from './openings.js';
 import { sub, add, mul, dist, cross, norm, projSeg } from './geom.js';
 
@@ -32,7 +33,7 @@ function pairs(face, own, reach) {
   const out = [];
   const mine = simpleFace(face);
   for (const id in G.geo) {
-    if (own.has(id)) continue;
+    if (own.has(id) || doc.walls[id].ext) continue;
     const w = doc.walls[id];
     for (const [from, to] of [[w.a, w.b], [w.b, w.a]]) {
       const outer = G.faces[G.faceOf.get(hkey(id, from))], inner = G.faces[G.faceOf.get(hkey(id, to))];
@@ -63,9 +64,14 @@ function pairs(face, own, reach) {
  * tolWall = alcance hacia las paredes; tolCorner = alcance (menor) para alinear esquinas.
  */
 export function snapRoom(face, own, tolWall, tolCorner) {
+  if (isExterior(face)) return null;
   const list = pairs(face, own, tolWall).sort((p, q) => Math.abs(p.delta) - Math.abs(q.delta));
   const p = list[0];
-  if (!p) return alignRoom(face, own, tolCorner);
+  if (!p) {
+    const c = roomCenter(face.clear);
+    const inside = roomFaces().some((r) => r.face !== face && !isExterior(r.face) && pointInPoly(c, r.face.poly));
+    return alignRoom(face, own, inside ? tolWall : tolCorner);
+  }
   const corr = mul(p.K.n, p.delta);
   let slide = null;
   // Otra pared en distinta dirección (rincón entre dos habitaciones)
@@ -88,7 +94,7 @@ export function snapRoom(face, own, tolWall, tolCorner) {
 function alignRoom(face, own, tol) {
   const found = [];
   for (const id in G.geo) {
-    if (own.has(id)) continue;
+    if (own.has(id) || doc.walls[id].ext) continue;
     const w = doc.walls[id];
     for (const from of [w.a, w.b]) {
       if (!G.faces[G.faceOf.get(hkey(id, from))].inner) continue;
@@ -131,6 +137,7 @@ export function renameKeys(map) {
 
 /** Une de verdad la habitación con las que quedó tocando. Devuelve true si unió algo. */
 export function fuse(face, own) {
+  if (isExterior(face)) return false;
   const all = pairs(face, own, ALIGNED).sort((p, q) => q.overlap - p.overlap);
   if (!all.length) return false;
   // Grupos de paredes que caen sobre una misma línea
@@ -160,7 +167,7 @@ export function fuse(face, own) {
 }
 
 /** Lleva las esquinas de la habitación hasta la línea de la pared vecina. */
-function reachLine({ O, n, hs, D }) {
+export function reachLine({ O, n, hs, D }) {
   const hw = new Set(hs.map((h) => h.w.id));
   for (const id of new Set(hs.flatMap((h) => [h.from, h.to]))) {
     const N = doc.nodes[id];
@@ -219,6 +226,7 @@ function mergeWalls(h, k, n, T) {
   k.own = plus ? { a: hp, b: kp } : { a: kp, b: hp };
   setFace(k, !plus, plus ? -o1 : o2); // la cara de la vecina no se mueve
   if (h.fixed) k.fixed = true;
+  mergeSkirt(k, h);
 
   renameKeys(new Map([[hkey(h.id, h.a), hkey(k.id, h.a)], [hkey(h.id, h.b), hkey(k.id, h.b)]]));
   for (const it of grab(h)) {

@@ -39,6 +39,7 @@ html, body {
 .wall-fill.alb { fill: url(#hatch); }
 .wall-fill.half.tab { fill: #d4d4d4; }
 .wall-fill.half.alb { fill: url(#hatch-half); }
+.wall-fill.ext { fill: #9cc3ea; }
 .wall-fill.erase-target { fill: #f6b8b1; }
 .room-sel { fill: rgba(30,111,217,.12); stroke: none; }
 .room-area { fill: #1f3a5f; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }

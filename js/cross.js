@@ -1,8 +1,9 @@
 // Habitaciones dibujadas una encima de la otra: para borrar solo el tramo que se toca, las
 // paredes que se cruzan se parten en sus cruces y quedan unidas ahí.
-import { doc, wallList, splitWall, wallsAt, attachedTo, openW, grab, attach } from './model.js';
-import { hkey } from './topology.js';
-import { replaceNode, renameKeys } from './join.js';
+import { doc, wallList, splitWall, wallsAt, attachedTo, openW, grab, attach, mergeSkirt } from './model.js';
+import { G, hkey, rebuild, faceLine, simpleFace } from './topology.js';
+import { replaceNode, renameKeys, reachLine } from './join.js';
+import { roomFaces, roomCenter, pointInPoly, isExterior } from './rooms.js';
 import { dist, sub, add, mul, cross, projSeg } from './geom.js';
 
 const TOL = 0.6; // cm: más cerca que esto se considera el mismo punto
@@ -57,7 +58,7 @@ const related = (p, q) => touches(p, q) || !!crossAt(p, q)
   || [p.a, p.b].some((n) => [q.a, q.b].some((m) => dist(doc.nodes[n], doc.nodes[m]) < TOL));
 
 /** Parte y une en sus cruces todas las paredes del dibujo al que pertenece w. */
-export function uniteCrossings(w) {
+export function uniteCrossings(w, inside = false) {
   const set = new Set([w]);
   for (const p of set) for (const q of wallList()) if (!set.has(q) && related(p, q)) set.add(q);
   const list = () => [...set].filter((x) => doc.walls[x.id] === x);
@@ -93,11 +94,55 @@ export function uniteCrossings(w) {
   const seen = new Map();
   for (const x of list()) {
     const k = [x.a, x.b].sort().join();
-    if (seen.has(k)) dropTwin(x, seen.get(k)); else seen.set(k, x);
+    if (seen.has(k)) dropTwin(x, seen.get(k), inside); else seen.set(k, x);
   }
 }
 
-function dropTwin(x, keep) {
+/**
+ * Habitación puesta dentro de otra, pegada a sus paredes: pasa a ser parte de ella. Las
+ * paredes que coinciden quedan como una sola (twin) y a la grande se le descuenta su espacio.
+ */
+export function joinInside(room, face) {
+  if (isExterior(face)) return false;
+  const dot = (p, q) => p.x * q.x + p.y * q.y;
+  const within = (p, poly, tol) => pointInPoly(p, poly) || poly.some((q, i) => projSeg(p, q, poly[(i + 1) % poly.length]).d < tol);
+  const all = roomFaces(), mine = simpleFace(face);
+  const host = all.filter((r) => r.face !== face && !isExterior(r.face) && face.clear.every((p) => within(p, r.face.clear, TOL)))
+    .sort((p, q) => p.face.area - q.face.area)[0];
+  if (!host) return false;
+  const lines = [];
+  for (const k of simpleFace(host.face)) {
+    const K = faceLine(k, G.geo), O = doc.nodes[k.from];
+    for (const h of mine) {
+      const H = faceLine(h, G.geo);
+      if (dot(H.n, K.n) < 0.99999) continue;
+      const P = add(doc.nodes[h.from], mul(H.n, H.off));
+      if (Math.abs(dot(sub(P, O), K.n) - K.off) > TOL) continue;
+      const s = [h.from, h.to].map((n) => dot(sub(doc.nodes[n], O), K.u));
+      if (Math.min(Math.max(...s), G.geo[k.w.id].len) - Math.max(Math.min(...s), 0) < 1) continue;
+      lines.push({ O: { x: O.x, y: O.y }, n: K.n, hs: [h], D: K.off });
+    }
+  }
+  if (!lines.length) return false;
+  const center = roomCenter(face.clear), poly = host.face.poly.map((p) => ({ x: p.x, y: p.y }));
+  const others = all.filter((r) => r !== host && r.face !== face).map((r) => r.room.faceKey);
+  for (const l of lines) reachLine(l);
+  uniteCrossings(host.face.hs[0].w, true);
+  rebuild();
+  // Cada una recuerda su contorno nuevo, para no mezclar los nombres
+  const faces = G.faces.filter((f) => f.inner);
+  const now = faces.filter((f) => pointInPoly(center, f.poly)).sort((p, q) => p.area - q.area)[0];
+  const rest = faces.filter((f) => f !== now && !others.some((k) => f.keys.includes(k)) && f.poly.every((p) => within(p, poly, TOL)))
+    .sort((p, q) => q.area - p.area)[0];
+  const setKeys = (r, f) => { for (const id of new Set([r.id, ...(r.members || [])])) if (doc.rooms[id]) doc.rooms[id].keys = f ? f.keys : []; };
+  if (now) setKeys(room, now);
+  setKeys(host.room, rest);
+  return true;
+}
+
+function dropTwin(x, keep, inside) {
+  if (inside) keep.twin = true;
+  mergeSkirt(keep, x);
   renameKeys(new Map([x.a, x.b].map((n) => [hkey(x.id, n), hkey(keep.id, n)])));
   const mid = (o) => o.at + (0.5 - o.anchor) * openW(o);
   for (const it of grab(x)) {

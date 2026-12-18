@@ -105,6 +105,14 @@ export function splitWall(wallId, P) {
   w.b = m;
   w.len = r(Math.hypot(P.x - A.x, P.y - A.y));
   const { A: A0, u, L } = line(w);
+  // Guardapolvo de solo un tramo: se reparte sin cambiar el total
+  for (const k of ["a", "b"]) {
+    const cm = w.noSkirt?.[k];
+    if (!(cm > 0) || cm === true) continue;
+    const first = Math.min(cm, w.len);
+    setSkirt(w, k, first);
+    setSkirt(other, k, Math.max(0, r(cm - first)));
+  }
   for (const it of items) attach(it, (it.C.x - A0.x) * u.x + (it.C.y - A0.y) * u.y <= L ? w : other);
   return m;
 }
@@ -171,19 +179,25 @@ export function rejoin(nodeId) {
   if (ws.length !== 2) return;
   const [p, q] = ws;
   const same = (k) => p[k] === q[k];
-  if (!(same('kind') && same('type') && same('thick') && same('height') && same('mt')) || p.own || q.own) return;
+  if (!(same('kind') && same('type') && same('thick') && same('height') && same('mt') && !!p.ext === !!q.ext && !!p.twin === !!q.twin) || p.own || q.own) return;
   // El grosor debe ir hacia el mismo lado (q puede estar dibujada en sentido contrario)
   const flip = (p.a === nodeId) === (q.a === nodeId) ? -1 : 1;
   if ((p.off || 0) !== flip * (q.off || 0) || (p.off && Math.abs((p.base || 0) - flip * (q.base || 0)) > 0.01)) return;
+  const skirts = ['a', 'b'].map((k) => ({ k, s: p.noSkirt?.[k], z: q.noSkirt?.[flip > 0 ? k : k === 'a' ? 'b' : 'a'] }));
+  const partial = (v) => typeof v === 'number';
+  if (skirts.some(({ s, z }) => !partial(s) && !partial(z) && !!s !== !!z)) return;
   const far = (w) => (w.a === nodeId ? w.b : w.a);
   const N = doc.nodes[nodeId], P = doc.nodes[far(p)], Q = doc.nodes[far(q)];
   const ux = P.x - N.x, uy = P.y - N.y, vx = Q.x - N.x, vy = Q.y - N.y;
   const cos = (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy));
   if (cos > -0.9999) return; // no están alineadas (deben ir en sentidos opuestos)
   // p se extiende hasta el extremo de q
-  const items = [...grab(p), ...grab(q)];
+  const items = [...grab(p), ...grab(q)], p0 = { len: p.len };
   if (p.a === nodeId) p.a = far(q); else p.b = far(q);
   p.len = Math.round((p.len + q.len) * 10) / 10;
+  const cm = (v, w) => (partial(v) ? v : v ? 0 : w.len);
+  const sums = skirts.filter(({ s, z }) => partial(s) || partial(z)).map(({ k, s, z }) => [k, cm(s, p0) + cm(z, q)]);
+  for (const [k, n] of sums) setSkirt(p, k, n);
   if (q.fixed) p.fixed = true;
   for (const it of items) attach(it, p);
   delete doc.walls[q.id];
@@ -191,9 +205,23 @@ export function rejoin(nodeId) {
 }
 
 /** Grosor con que se dibuja: el escrito a mano o el estándar. */
-export const wallThick = (w) => w.thick ?? calcThick(w);
+export const wallThick = (w) => w.thick ?? (w.ext ? stdThick(w.type) : calcThick(w));
 /** Grosor con que se mide y calcula: siempre el estándar de su tipo (mt = el mayor, al unir dos tipos). */
-export const calcThick = (w) => w.mt ?? stdThick(w.type);
+// Una pared exterior (ext) se mide por fuera: su línea es la cara de afuera y no descuenta grosor.
+export const calcThick = (w) => (w.ext ? 0 : w.mt ?? stdThick(w.type));
+/**
+ * Guardapolvo de una pared por el lado de su media-pared "a" o "b": true = lleva, false = no
+ * lleva, número = lleva solo esos cm. En noSkirt se guarda true (nada) o los cm.
+ */
+export function setSkirt(w, side, has) {
+  const s = { ...w.noSkirt };
+  if (has === true) delete s[side]; else s[side] = has || true;
+  if (s.a || s.b) w.noSkirt = s; else delete w.noSkirt;
+}
+/** Al juntar dos paredes en una (mismas esquinas), pasa a w los lados sin guardapolvo de x. */
+export function mergeSkirt(w, x) {
+  for (const k of ["a", "b"]) if (x.noSkirt?.[k]) setSkirt(w, x.a === w.a ? k : k === "a" ? "b" : "a", x.noSkirt[k] === true ? false : x.noSkirt[k]);
+}
 export const stdThick = (type) => (type === 'albanileria' ? settings.albanileria : settings.tabique);
 
 export function wallHeight(w) {

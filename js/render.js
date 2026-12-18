@@ -8,7 +8,7 @@ import { roomFaces } from './rooms.js';
 import { span, markPoint } from './openings.js';
 import { hkey } from './topology.js';
 import { stairList, groupOf } from './stairs.js';
-import { summary } from './calc.js';
+import { summary, cleanName } from './calc.js';
 import { placeName, textBox, boxOf } from './labels.js';
 import { stairCorners } from './stairs.js';
 import { ghostList } from './join.js';
@@ -166,7 +166,7 @@ export function render(ui = {}) {
     const g = G.geo[id];
     const w = g.w;
     const p = pts(g.poly);
-    let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab') + (w.kind === 'half' ? ' half' : '');
+    let cls = 'wall-fill ' + (w.type === 'albanileria' ? 'alb' : 'tab') + (w.kind === 'half' ? ' half' : '') + (w.ext ? ' ext' : '');
     if (ui.eraseTarget === w.id) cls += ' erase-target';
     if (ui.selected?.includes(w.id)) cls += ' selected';
     outline += `<polygon class="wall-outline${w.fixed ? ' fixed' : ''}" points="${p}"/>`;
@@ -176,7 +176,7 @@ export function render(ui = {}) {
   for (const { poly, wall } of G.joints) {
     const p = pts(poly);
     outline += `<polygon class="wall-outline${wall.fixed ? ' fixed' : ''}" points="${p}"/>`;
-    fill += `<polygon class="wall-fill ${wall.type === 'albanileria' ? 'alb' : 'tab'}${wall.kind === 'half' ? ' half' : ''}" points="${p}"/>`;
+    fill += `<polygon class="wall-fill ${wall.type === 'albanileria' ? 'alb' : 'tab'}${wall.kind === 'half' ? ' half' : ''}${wall.ext ? ' ext' : ''}" points="${p}"/>`;
   }
 
   // Largos: cada cara muestra lo suyo. Una pared cortada separa su medida solo por el lado del corte.
@@ -206,9 +206,10 @@ export function render(ui = {}) {
     const [s, e] = span(o), at = (al, off) => add(g.A, add(mul(g.u, al), mul(g.n, off)));
     soft.push(boxOf([at(s, 0), at(e, 0), at(s, o.side * (e - s)), at(e, o.side * (e - s))]));
   }
-  const floors = new Map(summary().map((r) => [r.id, r.floor]));
+  const info = new Map(summary().map((r) => [r.id, r]));
   for (const { room, face } of faces) {
-    for (const t of placeName(face.clear, room.name || '', fmtArea(floors.get(room.id)), fs, hard, soft)) {
+    const { floor, ext } = info.get(room.id), name = room.name || '';
+    for (const t of placeName(face.clear, file ? cleanName(name) : name, (ext ? 'Techo ' : '') + fmtArea(floor), fs, hard, soft)) {
       labels += `<text class="${t.area ? 'room-area' : 'room-name'}" x="${f(t.x)}" y="${f(t.y)}" font-size="${f(t.fs)}"
         stroke-width="${f(t.fs * 0.25)}" text-anchor="middle" dominant-baseline="central">${esc(t.text)}</text>`;
     }
@@ -229,14 +230,14 @@ export function render(ui = {}) {
       ${textAt(add(P, mul(g.u, -0.5)), add(P, mul(g.u, 0.5)), mul(g.n, m.side), off + fs * 2, fmtLen(m.d), 'mark-label', fs)}</g>`;
   }
   // Esquinas: puntos de referencia fáciles de tocar. Los extremos libres se ven más grandes.
-  if (ui.tool === 'wall' || ui.tool === 'half') {
+  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
     for (const n of Object.values(doc.nodes)) {
       const c = G.center[n.id] || n, free = degree(n.id) === 1, on = ui.preview?.snap?.includes(n.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : free ? 11 : 8))}" stroke-width="${f(px(on ? 4 : free ? 3 : 2.5))}"/>`;
     }
   }
 
-  if (ui.tool === 'wall' || ui.tool === 'half') {
+  if (['wall', 'half', 'extwall'].includes(ui.tool)) {
     for (const c of stairCorners()) {
       const on = ui.preview?.snap?.includes(c.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : 8))}" stroke-width="${f(px(on ? 4 : 2.5))}"/>`;

@@ -16,6 +16,7 @@ export const isDialogOpen = () => current !== null;
  *   valid?(vals) -> si se puede aceptar,
  *   onChange?(vals, api), onOk(vals), onCancel?(), onClose?() (siempre, antes de las otras dos)
  * }
+ * Un campo con show(vals) solo aparece (y se exige) cuando da verdadero.
  * vals: { <campo>: número, <segmento>: valor, touched: Set de claves cambiadas por el usuario }
  * api.setField(key, value): cambia un campo sin marcarlo como tocado.
  */
@@ -37,11 +38,13 @@ export function openMeasureDialog(cfg) {
     return o;
   };
   const fieldValid = (f) => {
+    if (f.show && !f.show(vals())) return true;
     const v = parseNum(st.values[f.key]);
     return Number.isFinite(v) && v >= f.min && v <= f.max;
   };
   const allValid = () => cfg.fields.every(fieldValid) && (!cfg.valid || cfg.valid(vals()));
   const api = {
+    focus(key) { st.active = key; st.fresh[key] = true; },
     setField(key, value) {
       st.values[key] = value != null ? String(Math.round(value * 10) / 10).replace('.', ',') : '';
       st.fresh[key] = true;
@@ -52,6 +55,7 @@ export function openMeasureDialog(cfg) {
     let h = '';
     let lastGroup = null;
     for (const f of cfg.fields) {
+      if (f.show && !f.show(vals())) continue;
       if (f.group && f.group !== lastGroup) { h += `<div class="group">${f.group}</div>`; lastGroup = f.group; }
       const v = st.values[f.key];
       const cls = ['field'];

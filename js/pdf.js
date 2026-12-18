@@ -4,7 +4,6 @@ import { view } from './view.js';
 import { render } from './render.js';
 import { summary } from './calc.js';
 import { doc } from './model.js';
-import { prefs } from './settings.js';
 
 // ---------- Letras Helvetica (vienen incluidas en todo lector de PDF) ----------
 const W = (s) => s.split(' ').map(Number); // anchos de los caracteres 32 a 126, en milésimas
@@ -123,7 +122,7 @@ function bounds(list, scale) {
   return { ...b, w: b.x1 - b.x0, h: b.y1 - b.y0 };
 }
 
-const INK = '#1b1b1b';
+const INK = '#1b1b1b', EXT = '#9cc3ea';
 const TEXT = { 'wall-label': ['F2', '#111111'], 'room-name': ['F2', '#111111'], 'room-area': ['F1', '#1f3a5f'], 'stair-label': ['F1', '#6a5132'], 'free-text': ['F2', '#6b3fa0'] };
 
 function drawShape(page, s, map, scale) {
@@ -135,8 +134,8 @@ function drawShape(page, s, map, scale) {
   if (has('wall-outline')) return page.line(P, INK, 1.7, '', true);
   if (has('stair-outline')) return page.line(P, INK, 1.5, '', true);
   if (has('wall-fill')) {
-    page.fill(P, has('half') ? '#d4d4d4' : '#ffffff');
-    if (has('alb')) page.hatch(P, '#555555', 0.35, 4.5);
+    page.fill(P, has('ext') ? EXT : has('half') ? '#d4d4d4' : '#ffffff');
+    if (has('alb') && !has('ext')) page.hatch(P, '#555555', 0.35, 4.5);
     return;
   }
   if (has('stair-fill') || has('op-gap')) return page.fill(P, '#ffffff');
@@ -170,22 +169,23 @@ function wrap(s, size, font, w) {
 }
 
 const COLS = [['Espacio', 92], ['Piso (m²)', 52], ['Paredes (m²)', 64], ['Guardapolvo (ml)', 82]];
+const EXT_COLS = [['Exterior', 92], ['Techo (m²)', 62], ['Fachada (m²)', 72]];
 const LINE = '#9aa4b1';
 
-function tableBlock(title, list, z) {
+function tableBlock(title, list, z, cols = COLS) {
   const dec = (v) => v.toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const round = (v, k) => Math.round((v / k) * 100 + 1e-4) / 100; // el total es la suma de lo que se lee
-  const vals = list.map((r) => [round(r.floor, 1e4), round(r.walls, 1e4), round(r.skirting, 100)]);
+  const vals = list.map((r) => [round(r.floor, 1e4), round(r.walls, 1e4), round(r.skirting, 100)].slice(0, cols.length - 1));
   const rows = [
-    COLS.map((c) => c[0]),
+    cols.map((c) => c[0]),
     ...list.map((r, i) => [r.title, ...vals[i].map((v, k) => (r.loose && k !== 1 ? '' : dec(v)))]),
-    ['Total', ...[0, 1, 2].map((k) => dec(vals.reduce((s, v) => s + v[k], 0)))],
+    ['Total', ...vals[0].map((_, k) => dec(vals.reduce((s, v) => s + v[k], 0)))],
   ].map((cells, i, all) => {
     const font = i === 0 || i === all.length - 1 ? 'F2' : 'F1';
-    const name = wrap(cells[0], 8.5 * z, font, (COLS[0][1] - 10) * z);
+    const name = wrap(cells[0], 8.5 * z, font, (cols[0][1] - 10) * z);
     return { cells, font, name, h: (name.length * 10 + 5) * z };
   });
-  const w = COLS.reduce((s, c) => s + c[1], 0) * z, head = title ? 16 * z : 0;
+  const w = cols.reduce((s, c) => s + c[1], 0) * z, head = title ? 16 * z : 0;
   return {
     w, h: head + rows.reduce((s, r) => s + r.h, 0),
     draw(page, x, y) {
@@ -197,22 +197,21 @@ function tableBlock(title, list, z) {
         if (!i) page.fill([{ x, y: ry }, { x: x + w, y: ry }, { x: x + w, y: ry + r.h }, { x, y: ry + r.h }], '#e6ebf2');
         rule(ry, i === rows.length - 1 ? 1 : 0.4);
         r.name.forEach((s, k) => page.text(s, x + 5 * z, ry + (10.5 + 10 * k) * z, 8.5 * z, { font: r.font }));
-        let cx = x + COLS[0][1] * z;
-        for (let k = 1; k < 4; k++) { cx += COLS[k][1] * z; page.text(r.cells[k], cx - 5 * z, ry + 10.5 * z, 8.5 * z, { font: r.font, align: 1 }); }
+        let cx = x + cols[0][1] * z;
+        for (let k = 1; k < cols.length; k++) { cx += cols[k][1] * z; page.text(r.cells[k], cx - 5 * z, ry + 10.5 * z, 8.5 * z, { font: r.font, align: 1 }); }
         ry += r.h;
       });
       rule(ry, 0.4);
       let cx = x;
-      for (const c of [0, ...COLS.map((k) => k[1])]) { cx += c * z; page.line([{ x: cx, y: top }, { x: cx, y: ry }], LINE, 0.4); }
+      for (const c of [0, ...cols.map((k) => k[1])]) { cx += c * z; page.line([{ x: cx, y: top }, { x: cx, y: ry }], LINE, 0.4); }
     },
   };
 }
 
 /** Instructivo: qué significa cada línea y cada dato. Solo lo que aparece en este croquis. */
-function legendBlock(z, { tables, after }) {
-  const walls = Object.values(doc.walls), kinds = new Set(Object.values(doc.openings).map((o) => o.kind));
+function legendBlock(z, { tables, ext }) {
+  const every = Object.values(doc.walls), walls = every.filter((w) => !w.ext), kinds = new Set(Object.values(doc.openings).map((o) => o.kind));
   const stairs = Object.keys(doc.stairs).length > 0, texts = Object.keys(doc.texts).length > 0;
-  const unit = prefs.unit === 'm' ? 'metros' : 'centímetros', n = prefs.unit === 'm' ? '2,50 m' : '250';
   // Las muestras se dibujan en una caja de 40 x 12
   const R = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
   const L = (p, x0, y0, x1, y1, t = 0.5, dash = '') => p.line([{ x: x0, y: y0 }, { x: x1, y: y1 }], INK, t, dash);
@@ -223,6 +222,7 @@ function legendBlock(z, { tables, after }) {
     walls.some((w) => w.type !== 'albanileria') && [(p) => wall(p, '#ffffff'), 'Pared de tabique'],
     walls.some((w) => w.type === 'albanileria') && [(p) => wall(p, '#ffffff', true), 'Pared de albañilería (rayada)'],
     walls.some((w) => w.kind === 'half') && [(p) => wall(p, '#d4d4d4'), 'Pared a media altura (gris)'],
+    walls.length < every.length && [(p) => wall(p, EXT), 'Pared exterior (fachada), medida por fuera'],
     kinds.has('door') && [(p) => {
       L(p, 4, 11, 14, 11, 0.9); L(p, 25, 11, 36, 11, 0.9); L(p, 14, 11, 14, 0, 0.9);
       p.curve({ x: 14, y: 0 }, { x: 20.1, y: 0 }, { x: 25, y: 4.9 }, { x: 25, y: 11 }, INK, 0.5);
@@ -230,13 +230,12 @@ function legendBlock(z, { tables, after }) {
     kinds.has('win') && [(p) => { gap(p); for (const y of [3, 6, 9]) L(p, 10, y, 30, y); }, 'Ventana'],
     kinds.has('vano') && [(p) => { gap(p); L(p, 10, 6, 30, 6, 0.6, '3 2'); }, 'Vano: paso abierto, sin puerta'],
     stairs && [(p) => { p.line(R(4, 1, 36, 11), INK, 0.9, '', true); for (let x = 8; x < 36; x += 4) p.line([{ x, y: 1 }, { x, y: 11 }], '#b0b0b0', 0.4); }, 'Escalera: cada línea es un peldaño (referencial)'],
-    walls.length && [word(n, 'F2', '#111111'), `Largo de la pared por dentro, en ${unit}`],
-    stairs && [word(n, 'F1', '#6a5132'), `Medidas de la escalera, en ${unit}`],
     tables && [word('10,50 m²', 'F1', '#1f3a5f'), 'Metros cuadrados de piso del espacio'],
     texts && [word('Texto', 'F2', '#6b3fa0'), 'Nota escrita a mano'],
-    after && [word('desp', 'F2', '#111111'), '«desp» o «des» en el nombre: cómo queda después. Sus datos van en la tabla Después'],
     tables && [word('Paredes', 'F2', '#111111'), 'm² por dentro, ya descontadas puertas, ventanas, vanos y lo que tapa una escalera'],
-    tables && [word('Guardap.', 'F2', '#111111'), 'Guardapolvo: metros lineales, sin contar puertas ni vanos'],
+    tables && [word('Guardap.', 'F2', '#111111'), 'Guardapolvo: metros lineales, sin contar puertas, vanos ni paredes que no llevan'],
+    ext && [word('Techo', 'F2', '#111111'), 'm² vistos desde arriba, sin aleros ni pendiente'],
+    ext && [word('Fachada', 'F2', '#111111'), 'm² de pared por fuera, ya descontadas puertas, ventanas y vanos'],
   ].filter(Boolean).map(([sample, text]) => ({ sample, lines: wrap(text, 7.5 * z, 'F1', 150 * z) }));
   const rowH = (it) => Math.max(15, it.lines.length * 9 + 6) * z;
   const w = 208 * z, h = 18 * z + items.reduce((s, it) => s + rowH(it), 0) + 3 * z;
@@ -270,13 +269,15 @@ const row = (list) => ({
 
 /** Formas de ordenar las tablas y el instructivo. */
 function arrangements(z) {
-  const all = summary(), before = all.filter((r) => !r.after), after = all.filter((r) => r.after);
-  const tables = !after.length ? (before.length ? [tableBlock('', before, z)] : [])
-    : [...(before.length ? [tableBlock('Antes', before, z)] : []), tableBlock('Después', after, z)];
-  const legend = legendBlock(z, { tables: tables.length > 0, after: after.length > 0 });
-  if (!tables.length) return [legend];
+  const all = summary(), rooms = all.filter((r) => !r.ext), ext = all.filter((r) => r.ext);
+  const pair = (list, names, cols) => {
+    const before = list.filter((r) => !r.after), after = list.filter((r) => r.after);
+    return [before.length && tableBlock(after.length ? names[1] : names[0], before, z, cols), after.length && tableBlock(names[2], after, z, cols)];
+  };
+  const tables = [...pair(rooms, ['', 'Antes', 'Después'], COLS), ...pair(ext, ['', 'Exterior antes', 'Exterior después'], EXT_COLS)].filter(Boolean);
+  const legend = legendBlock(z, { tables: rooms.length > 0, ext: ext.length > 0 });  if (!tables.length) return [legend];
   const out = [row([column(tables), legend]), column([...tables, legend])];
-  if (tables.length > 1) out.push(row([...tables, legend]), row([tables[0], column([tables[1], legend])]));
+  if (tables.length > 1) out.push(row([...tables, legend]), row([tables[0], column([...tables.slice(1), legend])]));
   return out;
 }
 

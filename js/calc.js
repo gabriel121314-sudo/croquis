@@ -11,7 +11,7 @@
 // - Guardapolvo: perímetro interior menos el ancho de puertas y vanos (sin paredes sueltas).
 import { doc, wallList, wallThick, wallHeight, openW, openH, attachedTo } from './model.js';
 import { G, hkey, faceLine, cornerShift, clearPoly, polyArea } from './topology.js';
-import { roomFaces, pointInPoly } from './rooms.js';
+import { roomFaces, pointInPoly, isExterior } from './rooms.js';
 import { span } from './openings.js';
 import { stairList } from './stairs.js';
 import { sub } from './geom.js';
@@ -63,21 +63,23 @@ function faceOfWall(face, i, height) {
   const seen = visible(face, i), len = Math.max(0, seen[1] - seen[0]);
   const stairs = behindStairs(h, seen);
   let area = (len - stairs.reduce((s, p) => s + p[1] - p[0], 0)) * H;
-  let skirting = isLoose(w) ? 0 : len;
+  const bare = isLoose(w) || w.ext || w.noSkirt?.[h.from === w.a ? "a" : "b"]; // sin guardapolvo
+  const only = typeof bare === "number"; // guardapolvo en solo un tramo: los cm escritos
+  let skirting = only ? Math.min(bare, len) : bare ? 0 : len;
   for (const o of attachedTo(w.id)) {
     if (!o.kind) continue;
     let sp = span(o);
     if (h.from !== w.a) sp = [L - sp[1], L - sp[0]];
     const width = sp[1] - sp[0], hidden = stairs.reduce((s, p) => s + common(p, sp), 0);
     area -= (width - hidden) * Math.min(openH(o), H);
-    if (o.kind !== 'win' && !isLoose(w)) skirting -= width;
+    if (o.kind !== 'win' && !bare) skirting -= width;
   }
   return { area, skirting };
 }
 
 /** m² (en cm²) de una pared suelta por sus dos caras. null si la pared cierra algún espacio. */
 export function looseArea(w, height) {
-  if (!isLoose(w)) return null;
+  if (!isLoose(w) || w.ext) return null;
   const face = G.faces[G.faceOf.get(hkey(w.id, w.a))];
   return face.hs.reduce((s, h, i) => (h.w === w ? s + faceOfWall(face, i, height).area : s), 0);
 }
@@ -111,16 +113,19 @@ function components() {
 
 // Un nombre terminado en "desp" (o des, después) va en la tabla Después, sin esa palabra
 const AFTER = /(^|\s)desp?(u[eé]s)?\.?(?=\s|$)/gi;
+/** Nombre sin la palabra desp / des / después, como sale en el archivo. */
+export const cleanName = (name) => name.replace(AFTER, '').trim();
 const isAfter = (name) => name.match(AFTER) !== null;
 
 /**
  * Resumen de cada espacio: [{ id, name, after, floor (cm²), walls (cm²), skirting (cm) }].
+ * ext = contorno de paredes exteriores: floor es el techo y walls, la fachada por fuera.
  * Las paredes sueltas que no están dentro de ningún espacio van en una fila propia (loose).
  */
 export function summary() {
   const rows = new Map(); // cara -> fila
   const list = roomFaces().sort((p, q) => Number(p.room.id.slice(1)) - Number(q.room.id.slice(1)));
-  for (const { room, face } of list) rows.set(face, { id: room.id, name: room.name || '', after: isAfter(room.name || ''), floor: face.floor, walls: 0, skirting: 0 });
+  for (const { room, face } of list) rows.set(face, { id: room.id, ext: isExterior(face), name: room.name || '', after: isAfter(room.name || ''), floor: face.floor, walls: 0, skirting: 0 });
   const comp = components();
   const part = (r) => comp[r.face.hs[0].from];
   // Un espacio sin nombre sigue a los que están unidos a él, o si no, al más cercano con nombre
@@ -143,6 +148,12 @@ export function summary() {
     outside[after] ||= { id: 'loose', loose: true, name: 'Paredes sueltas', after, floor: 0, walls: 0, skirting: 0 };
     outside[after].walls += area;
   };
+  const facade = {};
+  const addFacade = (h, area) => {
+    const after = nearest([doc.nodes[h.from], doc.nodes[h.to]]);
+    facade[after] ||= { id: 'facade', ext: true, loose: true, name: 'Fachada', after, floor: 0, walls: 0, skirting: 0 };
+    facade[after].walls += area / 2; // una pared exterior cuenta por un solo lado
+  };
   // A qué espacio da cada cara: el propio, o el que la rodea si está dibujada adentro
   const owner = new Map();
   for (const face of G.faces) {
@@ -150,10 +161,10 @@ export function summary() {
     const n = face.hs[0].from;
     // Una habitación solo encimada en parte no está "adentro" de la otra
     const test = face.hs.every((h) => isLoose(h.w)) ? [doc.nodes[n]] : face.poly;
-    const around = list.filter((r) => comp[r.face.hs[0].from] !== comp[n] && test.every((p) => pointInPoly(p, r.face.poly)))
+    const around = isExterior(face) ? null : list.filter((r) => !isExterior(r.face) && comp[r.face.hs[0].from] !== comp[n] && test.every((p) => pointInPoly(p, r.face.poly)))
       .sort((p, q) => p.face.area - q.face.area)[0];
     if (!around) {
-      face.hs.forEach((h, i) => { if (isLoose(h.w)) addOutside(h, faceOfWall(face, i).area); });
+      face.hs.forEach((h, i) => { if (isLoose(h.w)) (h.w.ext ? addFacade : addOutside)(h, faceOfWall(face, i).area); });
       continue;
     }
     owner.set(face, rows.get(around.face));
@@ -170,7 +181,7 @@ export function summary() {
 
   for (const w of wallList()) {
     const t = wallThick(w);
-    if (t < VANO_MIN) continue;
+    if (t < VANO_MIN || w.ext) continue;
     const sides = new Set([w.a, w.b].map((n) => owner.get(G.faces[G.faceOf.get(hkey(w.id, n))])).filter(Boolean));
     for (const o of attachedTo(w.id)) {
       if (o.kind !== 'vano') continue;
@@ -182,7 +193,7 @@ export function summary() {
 
   for (const s of stairList()) {
     if (s.floor !== true) continue;
-    for (const { face } of list) rows.get(face).floor -= areaInRect(face.clear, s);
+    for (const { face } of list) if (!isExterior(face)) rows.get(face).floor -= areaInRect(face.clear, s);
   }
-  return [...rows.values(), ...Object.values(outside)].map((r) => ({ ...r, title: r.name.replace(AFTER, '').trim() })).map((r) => ({ ...r, floor: Math.max(0, r.floor), walls: Math.max(0, r.walls), skirting: Math.max(0, r.skirting) }));
+  return [...rows.values(), ...Object.values(outside), ...Object.values(facade)].map((r) => ({ ...r, title: cleanName(r.name) || (r.ext ? 'Fachada' : '') })).map((r) => ({ ...r, floor: Math.max(0, r.floor), walls: Math.max(0, r.walls), skirting: Math.max(0, r.skirting) }));
 }

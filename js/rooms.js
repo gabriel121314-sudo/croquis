@@ -39,6 +39,7 @@ export function syncRooms() {
     if (!rs.length) {
       const id = newId('r');
       doc.rooms[id] = { id, name: '', own: '', asked: false, keys: f.keys, faceKey: f.keys[0] };
+      if (isExterior(f)) Object.assign(doc.rooms[id], { name: 'Fachada', own: 'Fachada', asked: true });
       created.push(doc.rooms[id]);
       continue;
     }
@@ -62,6 +63,9 @@ export function syncRooms() {
   }
   return created;
 }
+
+/** Contorno hecho solo con paredes exteriores. */
+export const isExterior = (face) => face.hs.every((h) => h.w.ext);
 
 /** Cambia el nombre que el usuario le dio a una habitación. */
 export function setRoomName(room, text) {
