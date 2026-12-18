@@ -22,6 +22,7 @@ export function saveSettings() { localStorage.setItem(KEY, JSON.stringify(settin
 export const prefs = {
   unit: 'cm',          // 'cm' | 'm'
   snapAngle: true,     // ajustar el ángulo de paredes nuevas a múltiplos de 15°
+  wallType: 'tabique', // tipo para paredes nuevas: 'tabique' | 'albanileria'
   toolbarHidden: false,
   ...load(PREFS_KEY),
 };

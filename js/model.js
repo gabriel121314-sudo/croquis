@@ -58,7 +58,33 @@ export function deleteWall(id) {
 
 export function wallThick(w) {
   if (w.thick != null) return w.thick;
-  return w.type === 'albanileria' ? settings.albanileria : settings.tabique;
+  return stdThick(w.type);
+}
+export const stdThick = (type) => (type === 'albanileria' ? settings.albanileria : settings.tabique);
+
+export function wallHeight(w) {
+  if (w.height != null) return w.height;
+  return w.kind === 'half' ? settings.halfHeight : settings.wallHeight;
+}
+
+/**
+ * Cambia el largo de una pared moviendo una de sus esquinas a lo largo de la pared.
+ * Las paredes vecinas de la esquina movida se ajustan (largo/ángulo) para seguir unidas.
+ * (En la etapa 5 se agregan el candado y la pregunta de qué esquina dejar fija.)
+ */
+export function setWallLength(w, L) {
+  let fixed = w.a, moving = w.b;
+  if (degree(w.b) > 1 && degree(w.a) === 1) { fixed = w.b; moving = w.a; }
+  const F = doc.nodes[fixed], P = doc.nodes[moving];
+  const d = Math.hypot(P.x - F.x, P.y - F.y) || 1;
+  P.x = F.x + ((P.x - F.x) / d) * L;
+  P.y = F.y + ((P.y - F.y) / d) * L;
+  w.len = L;
+  for (const o of wallsAt(moving)) {
+    if (o.id === w.id) continue;
+    const A = doc.nodes[o.a], B = doc.nodes[o.b];
+    o.len = Math.round(Math.hypot(B.x - A.x, B.y - A.y) * 10) / 10;
+  }
 }
 
 // ---------- Historial ----------

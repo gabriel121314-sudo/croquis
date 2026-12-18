@@ -1,7 +1,7 @@
 // Service worker: la app funciona sin internet una vez cargada.
 // Estrategia: intenta la red (con tiempo límite) para tener siempre la última versión;
 // si no hay red o tarda demasiado, usa la copia guardada.
-const CACHE = 'croquis-v1';
+const CACHE = 'croquis-v2';
 const ASSETS = [
   './',
   'index.html',
@@ -13,6 +13,7 @@ const ASSETS = [
   'js/model.js',
   'js/view.js',
   'js/render.js',
+  'js/topology.js',
   'js/toolbar.js',
   'js/icons.js',
   'js/dialog.js',
@@ -41,7 +42,8 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   e.respondWith(
-    Promise.race([fetch(req), timeout(3000)])
+    // cache: 'no-cache' = siempre consulta al servidor si hay versión nueva
+    Promise.race([fetch(req, { cache: 'no-cache' }), timeout(3000)])
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();

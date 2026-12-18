@@ -1,0 +1,131 @@
+// Topología del croquis: detecta espacios cerrados (caras del grafo de paredes)
+// y calcula el polígono de cada pared con uniones limpias en las esquinas.
+//
+// Regla: la línea entre esquinas es la cara INTERIOR. Si una pared tiene una
+// habitación a un solo lado, el grosor se dibuja hacia el otro lado (afuera).
+// Si no tiene habitación (suelta) o tiene a ambos lados, el grosor va centrado.
+import { doc, wallList, wallThick } from './model.js';
+import { sub, add, mul, norm, cross, dist } from './geom.js';
+
+/** Resultado del último cálculo (se rehace en cada dibujo). */
+export let G = { star: {}, faces: [], faceOf: new Map(), geo: {} };
+
+const hkey = (wallId, fromNode) => wallId + '>' + fromNode;
+
+export function rebuild() {
+  const star = {};
+  for (const w of wallList()) {
+    const A = doc.nodes[w.a], B = doc.nodes[w.b];
+    if (!A || !B) continue;
+    (star[w.a] ||= []).push({ w, from: w.a, to: w.b, ang: Math.atan2(B.y - A.y, B.x - A.x) });
+    (star[w.b] ||= []).push({ w, from: w.b, to: w.a, ang: Math.atan2(A.y - B.y, A.x - B.x) });
+  }
+  for (const k in star) star[k].sort((p, q) => p.ang - q.ang);
+
+  // Recorrido de caras: desde cada media-pared, en la esquina de llegada se toma
+  // la pared anterior en orden angular. Las caras con área positiva son espacios cerrados
+  // y quedan al lado +n (n = normal izquierda) de cada media-pared que las recorre.
+  const next = (h) => {
+    const list = star[h.to];
+    const i = list.findIndex((e) => e.w === h.w && e.to === h.from);
+    return list[(i - 1 + list.length) % list.length];
+  };
+  const faceOf = new Map();
+  const faces = [];
+  for (const k in star) {
+    for (const h of star[k]) {
+      if (faceOf.has(hkey(h.w.id, h.from))) continue;
+      const hs = [];
+      let cur = h, guard = 0;
+      while (!faceOf.has(hkey(cur.w.id, cur.from)) && guard++ < 100000) {
+        faceOf.set(hkey(cur.w.id, cur.from), faces.length);
+        hs.push(cur);
+        cur = next(cur);
+      }
+      let area = 0;
+      for (const e of hs) {
+        const p = doc.nodes[e.from], q = doc.nodes[e.to];
+        area += p.x * q.y - q.x * p.y;
+      }
+      area /= 2;
+      faces.push({ hs, area, inner: area > 1 });
+    }
+  }
+
+  // Lado del grosor de cada pared
+  const geo = {};
+  for (const w of wallList()) {
+    const A = doc.nodes[w.a], B = doc.nodes[w.b];
+    if (!A || !B) continue;
+    const u = norm(sub(B, A));
+    const n = { x: -u.y, y: u.x };
+    const t = wallThick(w);
+    const left = faces[faceOf.get(hkey(w.id, w.a))];
+    const right = faces[faceOf.get(hkey(w.id, w.b))];
+    const li = !!left?.inner, ri = !!right?.inner;
+    let o1, o2, roomSide = 0;
+    if (li && !ri) { o1 = -t; o2 = 0; roomSide = 1; }
+    else if (ri && !li) { o1 = 0; o2 = t; roomSide = -1; }
+    else { o1 = -t / 2; o2 = t / 2; }
+    geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, len: dist(A, B) };
+  }
+
+  G = { star, faces, faceOf, geo };
+  for (const id in geo) {
+    const g = geo[id];
+    const ea = endPoints(g, g.w.a);
+    const eb = endPoints(g, g.w.b);
+    g.poly = [ea.R, eb.L, eb.R, ea.L];
+  }
+  return G;
+}
+
+/** Línea de un borde de la pared vista desde la esquina N (dirección hacia afuera de N). */
+function edgeLine(g, N, side) {
+  const P = doc.nodes[N];
+  const atA = N === g.w.a;
+  const d = atA ? g.u : mul(g.u, -1);
+  const nl = { x: -d.y, y: d.x };
+  const off = side === 'L' ? (atA ? g.o2 : -g.o1) : (atA ? g.o1 : -g.o2);
+  return { p: add(P, mul(nl, off)), d };
+}
+
+function meet(l1, l2, P, maxDist) {
+  const den = cross(l1.d, l2.d);
+  if (Math.abs(den) < 0.05) return null; // casi paralelas
+  const t = cross(sub(l2.p, l1.p), l2.d) / den;
+  const pt = add(l1.p, mul(l1.d, t));
+  return dist(pt, P) > maxDist ? null : pt;
+}
+
+function endPoints(g, N) {
+  const list = G.star[N] || [];
+  const L0 = edgeLine(g, N, 'L'), R0 = edgeLine(g, N, 'R');
+  if (list.length < 2) return { L: L0.p, R: R0.p };
+  const k = list.length;
+  const i = list.findIndex((e) => e.w === g.w && e.from === N);
+  const pos = G.geo[list[(i + 1) % k].w.id];
+  const neg = G.geo[list[(i - 1 + k) % k].w.id];
+  const P = doc.nodes[N];
+  const maxD = 8 * Math.max(g.t, pos.t, neg.t);
+  return {
+    L: meet(L0, edgeLine(pos, N, 'R'), P, maxD) || L0.p,
+    R: meet(R0, edgeLine(neg, N, 'L'), P, maxD) || R0.p,
+  };
+}
+
+/** Pared bajo un punto (con tolerancia en cm). */
+export function wallAt(wp, tol) {
+  let best = null, bd = Infinity;
+  for (const id in G.geo) {
+    const g = G.geo[id];
+    const v = sub(wp, g.A);
+    const along = v.x * g.u.x + v.y * g.u.y;
+    const perp = v.x * g.n.x + v.y * g.n.y;
+    if (along < -tol || along > g.len + tol) continue;
+    if (perp < g.o1 - tol || perp > g.o2 + tol) continue;
+    const score = Math.abs(perp - (g.o1 + g.o2) / 2) + Math.max(0, -along, along - g.len);
+    if (score < bd) { bd = score; best = g.w; }
+  }
+  return best;
+}

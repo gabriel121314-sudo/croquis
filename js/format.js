@@ -9,6 +9,9 @@ export function fmtLen(cm) {
   return Number.isInteger(r) ? nf(r, 0) : nf(r, 1);
 }
 
+/** Área en m² (entrada en cm²). */
+export const fmtArea = (cm2) => nf(cm2 / 10000, 2) + ' m²';
+
 /** Convierte lo que escribió el usuario ("230", "230,5") a número. */
 export function parseNum(s) {
   if (s == null) return NaN;

@@ -13,8 +13,17 @@
 </head>
 <body>
   <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- Rayado de albañilería (en cm del croquis) -->
+      <pattern id="hatch" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)">
+        <rect width="5" height="5" fill="#fff"/>
+        <line x1="0" y1="0" x2="0" y2="5" stroke="#7a7a7a" stroke-width="0.9"/>
+      </pattern>
+    </defs>
     <g id="world">
-      <g id="layer-walls"></g>
+      <!-- Contorno primero y relleno encima: así las uniones entre paredes quedan limpias -->
+      <g id="layer-outline"></g>
+      <g id="layer-fill"></g>
       <g id="layer-labels"></g>
       <g id="layer-overlay"></g>
     </g>
@@ -24,6 +33,7 @@
 
   <nav id="toolbar"></nav>
   <button id="toolbar-toggle" aria-label="Ocultar o mostrar herramientas"></button>
+  <nav id="topbar"></nav>
 
   <div id="dialog" hidden></div>
   <div id="toast" hidden></div>

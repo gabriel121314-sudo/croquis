@@ -9,24 +9,30 @@ export const isDialogOpen = () => current !== null;
 
 /**
  * cfg = {
- *   title, note?,
- *   fields: [{ key, label, unit, value?, min, max, chips?: number[] }],
- *   side?: 'left'|'right'   (muestra el selector de giro),
- *   onChange?(vals), onOk(vals), onCancel?()
+ *   title, note?, wide?, okLabel?,
+ *   fields: [{ key, label, unit, value?, min, max, chips?: number[], group?: string }],
+ *   segments?: [{ key, label?, value, choices: [{ value, label, icon? }] }],
+ *   info?(vals) -> html,
+ *   onChange?(vals, api), onOk(vals), onCancel?()
  * }
+ * vals: { <campo>: número, <segmento>: valor, touched: Set de claves cambiadas por el usuario }
+ * api.setField(key, value): cambia un campo sin marcarlo como tocado.
  */
 export function openMeasureDialog(cfg) {
   closeDialog(false);
-  const st = { values: {}, fresh: {}, active: cfg.fields[0].key, side: cfg.side };
+  const segments = cfg.segments || [];
+  const st = { values: {}, fresh: {}, seg: {}, touched: new Set(), active: cfg.fields[0]?.key };
   for (const f of cfg.fields) {
     st.values[f.key] = f.value != null ? String(f.value).replace('.', ',') : '';
     st.fresh[f.key] = true;
   }
+  for (const s of segments) st.seg[s.key] = s.value;
   current = { cfg, st };
 
   const vals = () => {
-    const o = { side: st.side };
+    const o = { touched: new Set(st.touched) };
     for (const f of cfg.fields) o[f.key] = parseNum(st.values[f.key]);
+    Object.assign(o, st.seg);
     return o;
   };
   const fieldValid = (f) => {
@@ -34,11 +40,18 @@ export function openMeasureDialog(cfg) {
     return Number.isFinite(v) && v >= f.min && v <= f.max;
   };
   const allValid = () => cfg.fields.every(fieldValid);
+  const api = {
+    setField(key, value) {
+      st.values[key] = value != null ? String(Math.round(value * 10) / 10).replace('.', ',') : '';
+      st.fresh[key] = true;
+    },
+  };
 
-  function draw() {
-    let h = `<h2>${cfg.title}</h2>`;
-    if (cfg.note) h += `<p class="note">${cfg.note}</p>`;
+  function fieldsHtml() {
+    let h = '';
+    let lastGroup = null;
     for (const f of cfg.fields) {
+      if (f.group && f.group !== lastGroup) { h += `<div class="group">${f.group}</div>`; lastGroup = f.group; }
       const v = st.values[f.key];
       const cls = ['field'];
       if (st.active === f.key) cls.push('active');
@@ -53,13 +66,18 @@ export function openMeasureDialog(cfg) {
           .join('')}</div>`;
       }
     }
-    if (st.side) {
-      h += `<div class="row">
-        <button class="seg ${st.side === 'left' ? 'on' : ''}" data-side="left">${ICONS.turnLeft} Izquierda</button>
-        <button class="seg ${st.side === 'right' ? 'on' : ''}" data-side="right">Derecha ${ICONS.turnRight}</button>
-      </div>`;
+    for (const s of segments) {
+      if (s.label) h += `<div class="seg-label">${s.label}</div>`;
+      h += `<div class="row">${s.choices
+        .map((c) => `<button class="seg ${st.seg[s.key] === c.value ? 'on' : ''}" data-seg="${s.key}" data-val="${c.value}">${c.icon || ''}${c.label}</button>`)
+        .join('')}</div>`;
     }
-    h += `<div class="keypad">
+    if (cfg.info) h += `<div class="info">${cfg.info(vals())}</div>`;
+    return h;
+  }
+
+  function padHtml() {
+    return `<div class="keypad">
       ${[7, 8, 9, 4, 5, 6, 1, 2, 3].map((k) => `<button class="key" data-key="${k}">${k}</button>`).join('')}
       <button class="key" data-key=",">,</button>
       <button class="key" data-key="0">0</button>
@@ -67,18 +85,28 @@ export function openMeasureDialog(cfg) {
     </div>
     <div class="row">
       <button class="btn cancel" data-act="cancel">Cancelar</button>
-      <button class="btn ok" data-act="ok" ${allValid() ? '' : 'disabled'}>OK</button>
+      <button class="btn ok" data-act="ok" ${allValid() ? '' : 'disabled'}>${cfg.okLabel || 'OK'}</button>
     </div>`;
+  }
+
+  function draw() {
+    let h = `<h2>${cfg.title}</h2>`;
+    if (cfg.note) h += `<p class="note">${cfg.note}</p>`;
+    if (cfg.wide) h += `<div class="dlg-cols"><div class="dlg-fields">${fieldsHtml()}</div><div class="dlg-pad">${padHtml()}</div></div>`;
+    else h += fieldsHtml() + padHtml();
+    const scroll = el.scrollTop;
     el.innerHTML = h;
+    el.scrollTop = scroll;
   }
 
   function changed() {
+    cfg.onChange?.(vals(), api);
     draw();
-    cfg.onChange?.(vals());
   }
 
   function press(k) {
     const key = st.active;
+    if (!key) return;
     let v = st.values[key];
     if (k === 'back') {
       st.fresh[key] = false;
@@ -91,6 +119,7 @@ export function openMeasureDialog(cfg) {
       v += k;
     }
     st.values[key] = v;
+    st.touched.add(key);
     changed();
   }
 
@@ -108,10 +137,10 @@ export function openMeasureDialog(cfg) {
     if (t.dataset.key) return press(t.dataset.key);
     if (t.dataset.chip) {
       const [key, val] = t.dataset.chip.split(':');
-      st.values[key] = val; st.fresh[key] = true;
+      st.values[key] = val; st.fresh[key] = true; st.touched.add(key);
       return changed();
     }
-    if (t.dataset.side) { st.side = t.dataset.side; return changed(); }
+    if (t.dataset.seg) { st.seg[t.dataset.seg] = t.dataset.val; st.touched.add(t.dataset.seg); return changed(); }
     if (t.dataset.act === 'ok') return ok();
     if (t.dataset.act === 'cancel') return closeDialog(true);
   }
@@ -132,9 +161,11 @@ export function openMeasureDialog(cfg) {
   };
   el.addEventListener('click', onClick);
   window.addEventListener('keydown', onKey);
+  el.classList.toggle('wide', !!cfg.wide);
   el.hidden = false;
+  el.scrollTop = 0;
+  cfg.onChange?.(vals(), api);
   draw();
-  cfg.onChange?.(vals());
 }
 
 export function closeDialog(cancelled) {

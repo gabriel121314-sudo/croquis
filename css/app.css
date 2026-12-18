@@ -33,8 +33,14 @@ html, body {
 }
 
 /* ---------- Dibujo ---------- */
-.wall { fill: #2b2b2b; }
-.wall.erase-target { fill: #d93025; }
+.wall-outline { fill: none; stroke: #1b1b1b; stroke-width: 3px; vector-effect: non-scaling-stroke; stroke-linejoin: miter; }
+.wall-fill { stroke: none; }
+.wall-fill.tab { fill: #fff; }
+.wall-fill.alb { fill: url(#hatch); }
+.wall-fill.erase-target { fill: #f6b8b1; }
+.wall-fill.selected { fill: #bcd7ff; }
+.preview-room-out { fill: rgba(30,111,217,.18); stroke: none; }
+.preview-room-in { fill: #fff; stroke: var(--accent); }
 .wall-label {
   fill: #111;
   font-weight: 600;
@@ -114,10 +120,30 @@ html, body {
 #toolbar-toggle.collapsed { left: 0; }
 #toolbar-toggle.collapsed svg { transform: rotate(180deg); }
 
+/* ---------- Barra superior (acciones) ---------- */
+#topbar {
+  position: fixed;
+  top: 0; right: 0;
+  padding-top: env(safe-area-inset-top);
+  background: var(--bar);
+  border-radius: 0 0 0 16px;
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px;
+  z-index: 10;
+  box-shadow: -2px 2px 8px rgba(0,0,0,.25);
+  transition: transform .2s ease;
+}
+#topbar.hidden { transform: translateY(-110%); box-shadow: none; }
+#topbar .tool-btn { width: 68px; min-height: 60px; font-size: 11px; }
+#topbar .tool-btn svg { width: 28px; height: 28px; }
+#topbar .sep { width: 2px; background: rgba(255,255,255,.18); margin: 6px 3px; }
+.unit-icon { font-size: 22px; font-weight: 800; line-height: 28px; height: 28px; }
+
 /* ---------- Mensaje de ayuda ---------- */
 #hint {
   position: fixed;
-  top: max(10px, env(safe-area-inset-top));
+  bottom: max(14px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(31,58,95,.92);
@@ -200,3 +226,16 @@ html, body {
 .btn.ok:disabled { background: #a8cfb8; }
 .btn.cancel { background: #e3e8ef; color: #333; }
 .note { font-size: 14px; color: #666; margin: -4px 2px 0; }
+.info { background: #e8f1fd; border-radius: 12px; padding: 10px 14px; font-size: 18px; color: #123; }
+.info b { font-size: 22px; }
+.seg-label { font-size: 15px; color: #444; margin: 2px 2px -4px; }
+
+/* Diálogo ancho (medidas estándar): campos a la izquierda, teclado a la derecha */
+#dialog.wide { width: min(780px, 98vw); }
+.dlg-cols { display: grid; grid-template-columns: 1fr 290px; gap: 14px; align-items: start; }
+.dlg-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.dlg-fields .group { grid-column: 1 / -1; font-size: 15px; font-weight: 700; color: var(--bar); margin-top: 6px; }
+#dialog.wide .field { min-height: 54px; padding: 6px 10px; }
+#dialog.wide .field .val { font-size: 26px; }
+#dialog.wide .field .lbl { font-size: 14px; }
+.dlg-pad { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }

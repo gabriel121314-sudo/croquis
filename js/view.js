@@ -47,9 +47,10 @@ export function fitTo(points, leftInset = 0) {
     x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
     x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
   }
-  const pad = 70, top = 70; // espacio extra arriba para el mensaje de ayuda
+  const pad = 60, top = 90, bottom = 100; // espacio para la barra superior y el mensaje de ayuda
   const bw = Math.max(x1 - x0, 50), bh = Math.max(y1 - y0, 50);
-  view.s = clamp(Math.min((availW - 2 * pad) / bw, (H - 2 * pad - top) / bh), MIN_S, 4);
+  const availH = H - top - bottom;
+  view.s = clamp(Math.min((availW - 2 * pad) / bw, availH / bh), MIN_S, 4);
   view.tx = leftInset + availW / 2 - ((x0 + x1) / 2) * view.s;
-  view.ty = top + (H - top) / 2 - ((y0 + y1) / 2) * view.s;
+  view.ty = top + availH / 2 - ((y0 + y1) / 2) * view.s;
 }
