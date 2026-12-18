@@ -3,7 +3,8 @@ import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
 import { wallAt, rebuild } from './topology.js';
-import { syncRooms, roomAt, pointInPoly, setRoomName } from './rooms.js';
+import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
+import { detachRoom, movingNodes } from './move.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
 import { openMeasureDialog, openTextDialog, isDialogOpen } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
@@ -149,8 +150,8 @@ function toolHint() {
       ? 'toca el punto final de la pared'
       : 'toca o arrastra desde el inicio hasta el final. Toca un extremo libre (○) para seguir.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
   } else if (ui.tool === 'erase') setHint('Toca la pared o el texto que quieres borrar');
-  else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto');
-  else setHint('Arrastra una habitación para moverla. Deja el dedo apretado para editar.');
+  else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto, o arrastra uno para moverlo');
+  else setHint('Arrastra una habitación o un texto para moverlo. Deja el dedo apretado para editar.');
 }
 
 function doUndo() { wallTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
@@ -565,10 +566,14 @@ function editText(t) {
 }
 
 const textTool = {
-  down() {},
-  move() {},
+  drag: null, // texto que se está arrastrando
+  down(sp, wp) { this.drag = startTextDrag(sp, wp); },
+  move(sp) { if (this.drag) moveDrag(this.drag, sp); },
   up(sp, wp) {
-    const t = findText(wp);
+    const d = this.drag;
+    this.drag = null;
+    if (d?.moved) return endDrag(d);
+    const t = d ? M.doc.texts[d.texts[0]] : null;
     if (t) return editText(t);
     openTextDialog({
       title: 'Texto',
@@ -581,7 +586,7 @@ const textTool = {
       },
     });
   },
-  cancelGesture() {},
+  cancelGesture() { if (this.drag) endDrag(this.drag); this.drag = null; },
 };
 
 // ---------------- Herramienta goma ----------------
@@ -604,27 +609,41 @@ const eraseTool = {
   cancelGesture() { ui.eraseTarget = null; render(ui); },
 };
 
-// ---------------- Mover habitaciones (herramienta Mover) ----------------
+// ---------------- Mover habitaciones y textos ----------------
+function startTextDrag(sp, wp) {
+  const t = findText(wp);
+  if (!t) return null;
+  return { type: 'move', roomId: null, downS: sp, w0: wp, ids: [], texts: [t.id], orig: { [t.id]: { x: t.x, y: t.y } }, moved: false };
+}
+
 function startRoomDrag(sp, wp) {
   const rf = roomAt(wp);
   if (!rf) return null;
-  const poly = rf.face.poly;
-  const ids = new Set(rf.face.hs.map((h) => h.from));
-  // También lo que está dibujado dentro (paredes sueltas, textos)
-  for (const n of Object.values(M.doc.nodes)) if (!ids.has(n.id) && pointInPoly(n, poly)) ids.add(n.id);
-  const texts = Object.values(M.doc.texts).filter((t) => pointInPoly(t, poly)).map((t) => t.id);
-  const orig = {};
-  for (const id of ids) orig[id] = { x: M.doc.nodes[id].x, y: M.doc.nodes[id].y };
-  for (const id of texts) orig[id] = { x: M.doc.texts[id].x, y: M.doc.texts[id].y };
-  return { type: 'room', roomId: rf.room.id, downS: sp, w0: wp, ids: [...ids], texts, orig, moved: false };
+  return { type: 'move', roomId: rf.room.id, downS: sp, w0: wp, ids: [], texts: [], orig: {}, moved: false };
 }
 
-function moveRoomDrag(g, sp) {
+/** Al empezar a mover: suelta la habitación de sus vecinas y anota qué va con ella. */
+function prepareRoomDrag(g) {
+  const faceOfRoom = () => roomFaces().find((rf) => rf.room.id === g.roomId)?.face;
+  if (detachRoom(faceOfRoom())) { rebuild(); syncRooms(); }
+  const face = faceOfRoom();
+  if (!face) return;
+  g.ids = movingNodes(face);
+  // Cada texto va con el espacio en el que está, si ese espacio se mueve
+  const goes = new Set(g.ids);
+  g.texts = Object.values(M.doc.texts)
+    .filter((t) => roomAt(t)?.face.hs.every((h) => goes.has(h.from)))
+    .map((t) => t.id);
+  for (const id of g.ids) g.orig[id] = { x: M.doc.nodes[id].x, y: M.doc.nodes[id].y };
+  for (const id of g.texts) g.orig[id] = { x: M.doc.texts[id].x, y: M.doc.texts[id].y };
+}
+
+function moveDrag(g, sp) {
   if (!g.moved) {
     if (dist(sp, g.downS) < 12) return;
     g.moved = true;
     M.checkpoint();
-    ui.selectedRoom = g.roomId;
+    if (g.roomId) { prepareRoomDrag(g); ui.selectedRoom = g.roomId; }
   }
   const wp = toWorld(sp);
   const dx = wp.x - g.w0.x, dy = wp.y - g.w0.y;
@@ -633,14 +652,13 @@ function moveRoomDrag(g, sp) {
   render(ui);
 }
 
-function endRoomDrag(g) {
+function endDrag(g) {
   ui.selectedRoom = null;
   if (g.moved) changed({ prompt: false });
 }
-
 // ---------------- Gestos ----------------
 const pointers = new Map();
-let gesture = null; // { type: 'tool' | 'pinch' | 'pan' | 'room' | 'none', ... }
+let gesture = null; // { type: 'tool' | 'pinch' | 'pan' | 'move' | 'none', ... }
 let longPress = null;
 const LONG_MS = 550;
 
@@ -693,7 +711,7 @@ svg.addEventListener('pointerdown', (e) => {
   if (pointers.size === 2) {
     cancelLongPress();
     if (gesture?.type === 'tool') activeTool()?.cancelGesture();
-    if (gesture?.type === 'room') endRoomDrag(gesture);
+    if (gesture?.type === 'move') endDrag(gesture);
     startPinch();
     return;
   }
@@ -703,8 +721,8 @@ svg.addEventListener('pointerdown', (e) => {
   if (isDialogOpen() || e.button === 2) { gesture = { type: 'pan', last: sp }; return; }
   startLongPress(sp);
   if (!activeTool()) {
-    // Mover: arrastrar una habitación, o la hoja si se toca fuera de ellas
-    gesture = startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
+    // Mover: arrastrar un texto, una habitación, o la hoja si se toca fuera de ellos
+    gesture = startTextDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
     return;
   }
   gesture = { type: 'tool' };
@@ -729,8 +747,8 @@ svg.addEventListener('pointermove', (e) => {
     view.ty += sp.y - gesture.last.y;
     gesture.last = sp;
     applyView();
-  } else if (gesture.type === 'room') {
-    moveRoomDrag(gesture, sp);
+  } else if (gesture.type === 'move') {
+    moveDrag(gesture, sp);
   } else if (gesture.type === 'tool') {
     activeTool()?.move(sp, toWorld(sp));
   }
@@ -750,8 +768,8 @@ function endPointer(e, cancelled) {
   } else if (gesture.type === 'pinch') {
     // Al levantar un dedo del pellizco, el otro no dibuja nada hasta soltarlo.
     gesture = pointers.size ? { type: 'none' } : null;
-  } else if (gesture.type === 'room') {
-    endRoomDrag(gesture);
+  } else if (gesture.type === 'move') {
+    endDrag(gesture);
     gesture = pointers.size ? { type: 'none' } : null;
   } else if (!pointers.size) {
     if (gesture.type === 'pan') render(ui);

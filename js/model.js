@@ -89,7 +89,7 @@ export function deleteWall(id) {
  * Si en una esquina quedan solo dos paredes alineadas e iguales (tramos de una
  * pared que estaba partida), se vuelven a unir en una sola pared.
  */
-function rejoin(nodeId) {
+export function rejoin(nodeId) {
   const ws = wallsAt(nodeId);
   if (ws.length !== 2) return;
   const [p, q] = ws;
