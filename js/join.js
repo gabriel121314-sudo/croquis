@@ -4,7 +4,7 @@
 // medidas interiores de ambas habitaciones no cambian: se juntan dejando ese grosor entre
 // sus caras. La pared compartida recuerda en `own` cómo era la pared de cada habitación,
 // para devolvérsela si después se separan (move.js).
-import { doc, wallThick, wallsAt, splitWall, moveNode, attachedTo, openW, grab, attach, deleteWall } from './model.js';
+import { doc, wallThick, calcThick, wallsAt, splitWall, moveNode, attachedTo, openW, grab, attach, deleteWall } from './model.js';
 import { G, hkey, rebuild, faceLine, simpleFace, faceCorner, sideOffsets, setFace } from './topology.js';
 import { span, freeSpot } from './openings.js';
 import { sub, add, mul, dist, cross, norm, projSeg } from './geom.js';
@@ -38,12 +38,12 @@ function pairs(face, own, reach) {
       const outer = G.faces[G.faceOf.get(hkey(id, from))], inner = G.faces[G.faceOf.get(hkey(id, to))];
       if (outer.inner || !inner.inner) continue;
       const k = { w, from, to }, K = faceLine(k, G.geo);
-      const O = doc.nodes[from], inside = K.off - wallThick(w); // cara interior de la vecina
+      const O = doc.nodes[from], inside = K.off - calcThick(w); // cara interior de la vecina
       const along = (p) => dot(sub(p, O), K.u);
       for (const h of mine) {
         const H = faceLine(h, G.geo);
         if (dot(H.n, K.n) < 0.99999) continue;
-        const T = Math.max(wallThick(h.w), wallThick(w));
+        const T = Math.max(calcThick(h.w), calcThick(w));
         const P = add(doc.nodes[h.from], mul(H.n, H.off));
         const delta = inside + T - dot(sub(P, O), K.n);
         if (Math.abs(delta) > reach) continue;
@@ -65,7 +65,7 @@ function pairs(face, own, reach) {
 export function snapRoom(face, own, tolWall, tolCorner) {
   const list = pairs(face, own, tolWall).sort((p, q) => Math.abs(p.delta) - Math.abs(q.delta));
   const p = list[0];
-  if (!p) return null;
+  if (!p) return alignRoom(face, own, tolCorner);
   const corr = mul(p.K.n, p.delta);
   let slide = null;
   // Otra pared en distinta dirección (rincón entre dos habitaciones)
@@ -84,8 +84,36 @@ export function snapRoom(face, own, tolWall, tolCorner) {
   return slide === null ? corr : add(corr, mul(p.K.u, slide));
 }
 
+/** Al encimar habitaciones: deja en una misma línea las paredes que casi coinciden. */
+function alignRoom(face, own, tol) {
+  const found = [];
+  for (const id in G.geo) {
+    if (own.has(id)) continue;
+    const w = doc.walls[id];
+    for (const from of [w.a, w.b]) {
+      if (!G.faces[G.faceOf.get(hkey(id, from))].inner) continue;
+      const K = faceLine({ w, from }, G.geo), O = add(doc.nodes[from], mul(K.n, K.off));
+      for (const h of simpleFace(face)) {
+        const H = faceLine(h, G.geo);
+        if (dot(H.n, K.n) < 0.99999) continue;
+        const delta = dot(sub(O, add(doc.nodes[h.from], mul(H.n, H.off))), K.n);
+        if (Math.abs(delta) > tol) continue;
+        const s = [h.from, h.to].map((n) => dot(sub(doc.nodes[n], O), K.u));
+        if (Math.min(Math.max(...s), G.geo[id].len) - Math.max(Math.min(...s), 0) > 3) found.push({ n: K.n, u: K.u, delta });
+      }
+    }
+  }
+  found.sort((p, q) => Math.abs(p.delta) - Math.abs(q.delta));
+  const p = found[0];
+  if (!p) return null;
+  const corr = mul(p.n, p.delta), q = found.find((x) => Math.abs(dot(p.u, x.n)) > 0.2);
+  if (!q) return corr;
+  const t = (q.delta - dot(corr, q.n)) / dot(p.u, q.n);
+  return Math.abs(t) <= tol * 2 ? add(corr, mul(p.u, t)) : corr;
+}
+
 /** Cambia una esquina por otra en todo el croquis. */
-function replaceNode(old, id) {
+export function replaceNode(old, id) {
   if (old === id) return;
   const keys = new Map();
   for (const w of wallsAt(old)) {
@@ -97,7 +125,7 @@ function replaceNode(old, id) {
   if (doc.nodes[old].fixed) doc.nodes[id].fixed = true;
   delete doc.nodes[old];
 }
-function renameKeys(map) {
+export function renameKeys(map) {
   for (const r of Object.values(doc.rooms)) r.keys = (r.keys || []).map((k) => map.get(k) || k);
 }
 
@@ -181,10 +209,12 @@ function fuseLine({ O, u, n, hs, ks, T }) {
 function mergeWalls(h, k, n, T) {
   const A = doc.nodes[k.a], B = doc.nodes[k.b], v = norm(sub(B, A));
   const plus = dot({ x: -v.y, y: v.x }, n) > 0; // la habitación que llega queda del lado +n de k
-  const { o1, o2 } = sideOffsets(k);
+  const { o1, o2 } = sideOffsets(k, calcThick(k));
   const hp = pick(h), kp = pick(k);
-  if (wallThick(h) > wallThick(k) + 0.01) { k.type = h.type; k.thick = h.thick; }
-  if (Math.abs(wallThick(k) - T) > 0.01) k.thick = T;
+  const thick = h.thick != null || k.thick != null ? Math.max(wallThick(h), wallThick(k)) : null;
+  if (calcThick(h) > calcThick(k) + 0.01) k.type = h.type;
+  k.thick = thick;
+  if (Math.abs(calcThick(k) - T) > 0.01) k.mt = T;
   if (k.kind === 'half' && h.kind !== 'half') { k.kind = h.kind; k.height = h.height; }
   k.own = plus ? { a: hp, b: kp } : { a: kp, b: hp };
   setFace(k, !plus, plus ? -o1 : o2); // la cara de la vecina no se mueve

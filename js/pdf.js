@@ -3,6 +3,8 @@
 import { view } from './view.js';
 import { render } from './render.js';
 import { summary } from './calc.js';
+import { doc } from './model.js';
+import { prefs } from './settings.js';
 
 // ---------- Letras Helvetica (vienen incluidas en todo lector de PDF) ----------
 const W = (s) => s.split(' ').map(Number); // anchos de los caracteres 32 a 126, en milésimas
@@ -54,6 +56,12 @@ function makePage(width, height) {
       const at = `/${font} ${num(size)} Tf ${num(c)} ${num(sn)} ${num(-sn)} ${num(c)} ${num(tx)} ${num(ty)} Tm (${encode(s)}) Tj`;
       if (halo) ops.push(`BT 1 Tr 1 j ${pen('#ffffff', halo)} ${at} ET`);
       ops.push(`BT 0 Tr ${rgb(color)} rg ${at} ET`);
+    },
+    /** Dibuja con el origen en (x, y) y todo a escala z. */
+    at(x, y, z, draw) {
+      ops.push(`q ${num(z)} 0 0 ${num(z)} ${num(x)} ${num((height - y) - height * z)} cm`);
+      draw();
+      ops.push('Q');
     },
     content: () => ops.join('\n'),
   };
@@ -116,7 +124,7 @@ function bounds(list, scale) {
 }
 
 const INK = '#1b1b1b';
-const TEXT = { 'wall-label': ['F2', '#111111'], 'room-name': ['F2', '#111111'], 'stair-label': ['F1', '#6a5132'], 'free-text': ['F2', '#6b3fa0'] };
+const TEXT = { 'wall-label': ['F2', '#111111'], 'room-name': ['F2', '#111111'], 'room-area': ['F1', '#1f3a5f'], 'stair-label': ['F1', '#6a5132'], 'free-text': ['F2', '#6b3fa0'] };
 
 function drawShape(page, s, map, scale) {
   const P = s.P.map(map), has = (c) => s.cls.includes(c);
@@ -142,85 +150,188 @@ function drawShape(page, s, map, scale) {
   page.line(P, INK, has('op-line') ? 1 : 0.5, has('op-dash') ? '3 2' : '');
 }
 
-// ---------- Tabla resumen ----------
-const COLS = [['Espacio', 92], ['Piso (m²)', 52], ['Paredes (m²)', 64], ['Guardapolvo (ml)', 82]];
-const ROW = 15, TABLE_W = COLS.reduce((s, c) => s + c[1], 0);
-
-function tableRows() {
-  const dec = (v) => v.toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const list = summary();
-  if (!list.length) return [];
-  const round = (v, k) => Math.round((v / k) * 100) / 100; // el total es la suma de lo que se lee
-  const vals = list.map((r) => [round(r.floor, 1e4), round(r.walls, 1e4), round(r.skirting, 100)]);
-  const rows = list.map((r, i) => [r.name || '—', ...vals[i].map(dec)]);
-  rows.push(['Total', ...[0, 1, 2].map((k) => dec(vals.reduce((s, v) => s + v[k], 0)))]);
-  return rows;
+// ---------- Tablas e instructivo ----------
+// Cada bloque es { w, h, draw(page, x, y) }; z achica todo si la hoja viene muy llena.
+/** Parte un texto en líneas que caben en el ancho w. */
+function wrap(s, size, font, w) {
+  const out = [];
+  let cur = '';
+  for (let word of s.split(' ')) {
+    if (cur && textWidth(`${cur} ${word}`, size, font) > w) { out.push(cur); cur = ''; }
+    while (!cur && textWidth(word, size, font) > w && word.length > 1) {
+      let n = word.length;
+      while (n > 1 && textWidth(word.slice(0, n), size, font) > w) n--;
+      out.push(word.slice(0, n));
+      word = word.slice(n);
+    }
+    cur = cur ? `${cur} ${word}` : word;
+  }
+  return [...out, cur];
 }
 
-function drawTable(page, rows, x, y) {
-  const H = ROW * (rows.length + 1);
-  const put = (cells, i, font) => {
-    let cx = x;
-    cells.forEach((c, k) => {
-      const w = COLS[k][1];
-      let s = c;
-      while (k === 0 && s.length > 1 && textWidth(s, 8.5, font) > w - 10) s = s.replace(/…$/, '').slice(0, -1) + '…';
-      page.text(s, k ? cx + w - 5 : cx + 5, y + ROW * i + 10.5, 8.5, { font, align: k ? 1 : 0 });
-      cx += w;
-    });
+const COLS = [['Espacio', 92], ['Piso (m²)', 52], ['Paredes (m²)', 64], ['Guardapolvo (ml)', 82]];
+const LINE = '#9aa4b1';
+
+function tableBlock(title, list, z) {
+  const dec = (v) => v.toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const round = (v, k) => Math.round((v / k) * 100 + 1e-4) / 100; // el total es la suma de lo que se lee
+  const vals = list.map((r) => [round(r.floor, 1e4), round(r.walls, 1e4), round(r.skirting, 100)]);
+  const rows = [
+    COLS.map((c) => c[0]),
+    ...list.map((r, i) => [r.title, ...vals[i].map((v, k) => (r.loose && k !== 1 ? '' : dec(v)))]),
+    ['Total', ...[0, 1, 2].map((k) => dec(vals.reduce((s, v) => s + v[k], 0)))],
+  ].map((cells, i, all) => {
+    const font = i === 0 || i === all.length - 1 ? 'F2' : 'F1';
+    const name = wrap(cells[0], 8.5 * z, font, (COLS[0][1] - 10) * z);
+    return { cells, font, name, h: (name.length * 10 + 5) * z };
+  });
+  const w = COLS.reduce((s, c) => s + c[1], 0) * z, head = title ? 16 * z : 0;
+  return {
+    w, h: head + rows.reduce((s, r) => s + r.h, 0),
+    draw(page, x, y) {
+      if (title) page.text(title, x, y + 10 * z, 11 * z, { font: 'F2', color: '#1f3a5f' });
+      const top = y + head;
+      let ry = top;
+      const rule = (yy, t) => page.line([{ x, y: yy }, { x: x + w, y: yy }], LINE, t);
+      rows.forEach((r, i) => {
+        if (!i) page.fill([{ x, y: ry }, { x: x + w, y: ry }, { x: x + w, y: ry + r.h }, { x, y: ry + r.h }], '#e6ebf2');
+        rule(ry, i === rows.length - 1 ? 1 : 0.4);
+        r.name.forEach((s, k) => page.text(s, x + 5 * z, ry + (10.5 + 10 * k) * z, 8.5 * z, { font: r.font }));
+        let cx = x + COLS[0][1] * z;
+        for (let k = 1; k < 4; k++) { cx += COLS[k][1] * z; page.text(r.cells[k], cx - 5 * z, ry + 10.5 * z, 8.5 * z, { font: r.font, align: 1 }); }
+        ry += r.h;
+      });
+      rule(ry, 0.4);
+      let cx = x;
+      for (const c of [0, ...COLS.map((k) => k[1])]) { cx += c * z; page.line([{ x: cx, y: top }, { x: cx, y: ry }], LINE, 0.4); }
+    },
   };
-  page.fill([{ x, y }, { x: x + TABLE_W, y }, { x: x + TABLE_W, y: y + ROW }, { x, y: y + ROW }], '#e6ebf2');
-  put(COLS.map((c) => c[0]), 0, 'F2');
-  rows.forEach((r, i) => put(r, i + 1, i === rows.length - 1 ? 'F2' : 'F1'));
-  for (let i = 0; i <= rows.length + 1; i++) page.line([{ x, y: y + ROW * i }, { x: x + TABLE_W, y: y + ROW * i }], '#9aa4b1', i === rows.length ? 1 : 0.4);
-  let cx = x;
-  for (const w of [0, ...COLS.map((c) => c[1])]) { cx += w; page.line([{ x: cx, y }, { x: cx, y: y + H }], '#9aa4b1', 0.4); }
+}
+
+/** Instructivo: qué significa cada línea y cada dato. Solo lo que aparece en este croquis. */
+function legendBlock(z, { tables, after }) {
+  const walls = Object.values(doc.walls), kinds = new Set(Object.values(doc.openings).map((o) => o.kind));
+  const stairs = Object.keys(doc.stairs).length > 0, texts = Object.keys(doc.texts).length > 0;
+  const unit = prefs.unit === 'm' ? 'metros' : 'centímetros', n = prefs.unit === 'm' ? '2,50 m' : '250';
+  // Las muestras se dibujan en una caja de 40 x 12
+  const R = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  const L = (p, x0, y0, x1, y1, t = 0.5, dash = '') => p.line([{ x: x0, y: y0 }, { x: x1, y: y1 }], INK, t, dash);
+  const wall = (p, fill, hatch) => { const b = R(2, 3, 38, 9); p.fill(b, fill); if (hatch) p.hatch(b, '#555555', 0.35, 4); p.line(b, INK, 0.9, '', true); };
+  const gap = (p) => { L(p, 2, 3, 10, 3, 0.9); L(p, 2, 9, 10, 9, 0.9); L(p, 30, 3, 38, 3, 0.9); L(p, 30, 9, 38, 9, 0.9); L(p, 10, 3, 10, 9, 0.9); L(p, 30, 3, 30, 9, 0.9); };
+  const word = (s, font, color) => (p) => p.text(s, 20, 6, 7.5, { font, color, align: 0.5, middle: true });
+  const items = [
+    walls.some((w) => w.type !== 'albanileria') && [(p) => wall(p, '#ffffff'), 'Pared de tabique'],
+    walls.some((w) => w.type === 'albanileria') && [(p) => wall(p, '#ffffff', true), 'Pared de albañilería (rayada)'],
+    walls.some((w) => w.kind === 'half') && [(p) => wall(p, '#d4d4d4'), 'Pared a media altura (gris)'],
+    kinds.has('door') && [(p) => {
+      L(p, 4, 11, 14, 11, 0.9); L(p, 25, 11, 36, 11, 0.9); L(p, 14, 11, 14, 0, 0.9);
+      p.curve({ x: 14, y: 0 }, { x: 20.1, y: 0 }, { x: 25, y: 4.9 }, { x: 25, y: 11 }, INK, 0.5);
+    }, 'Puerta: el arco muestra hacia dónde abre'],
+    kinds.has('win') && [(p) => { gap(p); for (const y of [3, 6, 9]) L(p, 10, y, 30, y); }, 'Ventana'],
+    kinds.has('vano') && [(p) => { gap(p); L(p, 10, 6, 30, 6, 0.6, '3 2'); }, 'Vano: paso abierto, sin puerta'],
+    stairs && [(p) => { p.line(R(4, 1, 36, 11), INK, 0.9, '', true); for (let x = 8; x < 36; x += 4) p.line([{ x, y: 1 }, { x, y: 11 }], '#b0b0b0', 0.4); }, 'Escalera: cada línea es un peldaño (referencial)'],
+    walls.length && [word(n, 'F2', '#111111'), `Largo de la pared por dentro, en ${unit}`],
+    stairs && [word(n, 'F1', '#6a5132'), `Medidas de la escalera, en ${unit}`],
+    tables && [word('10,50 m²', 'F1', '#1f3a5f'), 'Metros cuadrados de piso del espacio'],
+    texts && [word('Texto', 'F2', '#6b3fa0'), 'Nota escrita a mano'],
+    after && [word('desp', 'F2', '#111111'), '«desp» o «des» en el nombre: cómo queda después. Sus datos van en la tabla Después'],
+    tables && [word('Paredes', 'F2', '#111111'), 'm² por dentro, ya descontadas puertas, ventanas, vanos y lo que tapa una escalera'],
+    tables && [word('Guardap.', 'F2', '#111111'), 'Guardapolvo: metros lineales, sin contar puertas ni vanos'],
+  ].filter(Boolean).map(([sample, text]) => ({ sample, lines: wrap(text, 7.5 * z, 'F1', 150 * z) }));
+  const rowH = (it) => Math.max(15, it.lines.length * 9 + 6) * z;
+  const w = 208 * z, h = 18 * z + items.reduce((s, it) => s + rowH(it), 0) + 3 * z;
+  return {
+    w, h,
+    draw(page, x, y) {
+      page.line([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], LINE, 0.4, '', true);
+      page.text('Cómo leer este croquis', x + 6 * z, y + 12 * z, 9 * z, { font: 'F2', color: '#1f3a5f' });
+      let ry = y + 18 * z;
+      for (const it of items) {
+        const H = rowH(it);
+        page.at(x + 5 * z, ry + H / 2 - 6 * z, z, () => it.sample(page));
+        it.lines.forEach((s, k) => page.text(s, x + 52 * z, ry + H / 2 + (k - (it.lines.length - 1) / 2) * 9 * z + 2.7 * z, 7.5 * z));
+        ry += H;
+      }
+    },
+  };
 }
 
 // ---------- Hoja completa ----------
 const A4 = [595.28, 841.89], MARGIN = 34, HEAD = 46, GAP = 16, MAX_SCALE = 1.1;
 
+const column = (list) => ({
+  w: Math.max(...list.map((b) => b.w)), h: list.reduce((s, b) => s + b.h + GAP, -GAP),
+  draw(page, x, y) { for (const b of list) { b.draw(page, x, y); y += b.h + GAP; } },
+});
+const row = (list) => ({
+  w: list.reduce((s, b) => s + b.w + GAP, -GAP), h: Math.max(...list.map((b) => b.h)),
+  draw(page, x, y) { for (const b of list) { b.draw(page, x, y); x += b.w + GAP; } },
+});
+
+/** Formas de ordenar las tablas y el instructivo. */
+function arrangements(z) {
+  const all = summary(), before = all.filter((r) => !r.after), after = all.filter((r) => r.after);
+  const tables = !after.length ? (before.length ? [tableBlock('', before, z)] : [])
+    : [...(before.length ? [tableBlock('Antes', before, z)] : []), tableBlock('Después', after, z)];
+  const legend = legendBlock(z, { tables: tables.length > 0, after: after.length > 0 });
+  if (!tables.length) return [legend];
+  const out = [row([column(tables), legend]), column([...tables, legend])];
+  if (tables.length > 1) out.push(row([...tables, legend]), row([tables[0], column([tables[1], legend])]));
+  return out;
+}
+
 /** Crea el PDF. Devuelve sus bytes, o null si no hay nada dibujado. */
 export function buildPdf(client, date) {
-  const first = shapes(1, 9);
-  if (!first.length) return null;
-  const rows = tableRows(), tableH = rows.length ? ROW * (rows.length + 1) : 0;
-  const size = 8.5;
+  const size = 8.5, cache = new Map();
+  const at = (k) => {
+    const key = k.toFixed(4);
+    if (!cache.has(key)) { const list = shapes(k, size); cache.set(key, { k, list, b: list.length ? bounds(list, k) : null }); }
+    return cache.get(key);
+  };
+  if (!at(1).b) return null;
 
-  // Se prueba la hoja parada y acostada, con la tabla abajo o al lado, y queda la más grande
+  // Se prueba la hoja parada y acostada, con el resumen abajo o al lado, y queda el dibujo más grande
   let best = null;
-  for (const [W0, H0] of [A4, [A4[1], A4[0]]]) {
-    for (const side of rows.length ? [false, true] : [false]) {
-      const w = W0 - 2 * MARGIN - (side ? TABLE_W + GAP : 0);
-      const h = H0 - 2 * MARGIN - HEAD - (rows.length && !side ? tableH + GAP : 0);
-      if (w < 60 || h < 60 || tableH > H0 - 2 * MARGIN - HEAD) continue;
-      // Las letras no crecen con la escala, por eso se ajusta en un par de vueltas
-      let k = MAX_SCALE, list, b;
-      for (let i = 0; i < 6; i++) {
-        list = shapes(k, size);
-        b = bounds(list, k);
-        const fit = Math.min(w / (b.w * k), h / (b.h * k));
-        if (fit >= 1) break;
-        k *= fit * 0.995;
+  for (const z of [1, 0.85, 0.7, 0.55, 0.4]) {
+    const tries = [];
+    for (const info of arrangements(z)) {
+      for (const [W0, H0] of [A4, [A4[1], A4[0]]]) {
+        for (const side of [false, true]) {
+          const W = W0 - 2 * MARGIN, H = H0 - 2 * MARGIN - HEAD;
+          const w = side ? W - info.w - GAP : W, h = side ? H : H - info.h - GAP;
+          if (info.w > W || info.h > H || w < 140 || h < 140) continue;
+          const b = at(1).b; // tamaño aproximado, para probar primero lo que promete más
+          tries.push({ info, W0, H0, side, w, h, guess: Math.min(MAX_SCALE, w / b.w, h / b.h) });
+        }
       }
-      if (!best || k > best.k + 1e-3) best = { W0, H0, side, w, h, k, list, b };
     }
+    tries.sort((p, q) => q.guess - p.guess);
+    for (const c of tries.slice(0, 3)) {
+      // Las letras no crecen con la escala, por eso se ajusta en un par de vueltas
+      let k = c.guess, d;
+      for (let i = 0; i < 6; i++) {
+        d = at(k);
+        const fit = Math.min(c.w / (d.b.w * k), c.h / (d.b.h * k));
+        if (fit >= 1) break;
+        k *= fit * 0.99;
+      }
+      if (!best || d.k > best.k + 1e-3) best = { ...c, ...d };
+    }
+    if (best) break;
   }
   if (!best) return null;
-  const { W0, H0, side, w, k, list, b } = best;
+  const { W0, H0, side, w, k, list, b, info } = best;
   const page = makePage(W0, H0);
   page.text(client, MARGIN, MARGIN + 14, 17, { font: 'F2' });
   page.text(date, W0 - MARGIN, MARGIN + 14, 11, { align: 1, color: '#444444' });
   page.line([{ x: MARGIN, y: MARGIN + 24 }, { x: W0 - MARGIN, y: MARGIN + 24 }], '#1f3a5f', 1);
 
-  // Dibujo y tabla quedan juntos y centrados en la hoja
-  const block = side ? b.w * k + GAP + TABLE_W : 0;
+  // Dibujo y resumen quedan juntos y centrados en la hoja
+  const block = side ? b.w * k + GAP + info.w : 0;
   const left = side ? (W0 - block) / 2 : MARGIN + (w - b.w * k) / 2, top = MARGIN + HEAD;
   const map = (p) => ({ x: left + (p.x - b.x0) * k, y: top + (p.y - b.y0) * k });
   for (const s of list) drawShape(page, s, map, k);
-  if (rows.length) {
-    if (side) drawTable(page, rows, left + b.w * k + GAP, top);
-    else drawTable(page, rows, (W0 - TABLE_W) / 2, top + b.h * k + GAP);
-  }
+  if (side) info.draw(page, left + b.w * k + GAP, top);
+  else info.draw(page, (W0 - info.w) / 2, top + b.h * k + GAP);
   return assemble(page, `${client} ${date}`);
 }

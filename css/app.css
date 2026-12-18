@@ -43,7 +43,6 @@ html, body {
 .room-sel { fill: rgba(30,111,217,.12); stroke: none; }
 .room-area { fill: #1f3a5f; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }
 .room-name { fill: #111; font-weight: 800; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }
-.room-name.empty { fill: #999; font-weight: 600; font-style: italic; }
 .free-text { fill: #6b3fa0; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }
 .free-text.erase-target { fill: #d93025; }
 .wall-fill.selected { fill: #bcd7ff; }
@@ -90,6 +89,11 @@ html, body {
 /* Tramo borrado que se puede recuperar */
 .ghost { stroke: #d93025; stroke-width: 3px; stroke-dasharray: 9 7; vector-effect: non-scaling-stroke; }
 .ghost.on { stroke: #1f9d55; stroke-width: 7px; }
+.erase-piece { stroke: #d93025; stroke-opacity: .75; stroke-width: 12px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+/* Copiar y pegar */
+.copy-rect { fill: rgba(30,111,217,.08); stroke: var(--accent); stroke-width: 2px; stroke-dasharray: 8 6; vector-effect: non-scaling-stroke; }
+.copy-shape { fill: rgba(30,111,217,.3); stroke: var(--accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.copy-shape.bad { fill: rgba(217,48,37,.3); stroke: #d93025; }
 /* Esquinas con la herramienta Candado */
 .corner-lock { fill: #fff; fill-opacity: .9; stroke: #4a90e2; }
 /* Candado: pared fijada */
@@ -121,7 +125,7 @@ html, body {
 }
 #toolbar.hidden { transform: translateX(-100%); box-shadow: none; }
 #toolbar .tool-btn { width: 56px; min-height: 54px; padding: 3px 0; font-size: 10px; line-height: 1.05; gap: 3px; }
-@media (max-height: 770px) {
+@media (max-height: 820px) {
   #toolbar { gap: 1px; }
   #toolbar .tool-btn { min-height: 46px; gap: 1px; }
   #toolbar .tool-btn svg { width: 24px; height: 24px; }
@@ -294,6 +298,16 @@ html, body {
 .info b { font-size: 18px; }
 .info .warn { color: #b3261e; font-weight: 700; }
 .seg-label { font-size: 13px; color: #444; margin: 0 2px -3px; }
+
+/* Lista de croquis guardados */
+.sk-list { display: flex; flex-direction: column; gap: 8px; }
+.sk { background: #fff; border: 2px solid #cfd6df; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.sk.current { border-color: var(--accent); }
+.sk b { font-size: 17px; overflow-wrap: anywhere; }
+.sk small { font-size: 13px; color: #555; }
+.sk .chip { font-size: 14px; }
+.sk .chip.sure { background: #b3261e; color: #fff; }
+#dialog .row, #dialog .sk, #dialog .chips-wrap { flex: none; }
 
 /* Diálogo ancho (medidas estándar): campos a la izquierda, teclado a la derecha */
 #dialog.wide { width: min(760px, 98vw); bottom: 0; }

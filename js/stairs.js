@@ -16,6 +16,40 @@ export function addStair(x, y, w, h, floor = false) {
   return id;
 }
 
+/** Esquinas de las escaleras, para partir o terminar paredes en ellas: [{ id, x, y }]. */
+export const stairCorners = () => stairList().flatMap((s) => [[0, 0], [1, 0], [1, 1], [0, 1]]
+  .map(([i, j]) => ({ id: s.id + ':' + i + j, x: s.x + s.w * i, y: s.y + s.h * j })));
+
+/** Punto más cercano del borde de una escalera a ≤ tol, o null. */
+export function stairEdgeAt(p, tol) {
+  let best = null;
+  for (const s of stairList()) {
+    const cx = Math.max(s.x, Math.min(s.x + s.w, p.x)), cy = Math.max(s.y, Math.min(s.y + s.h, p.y));
+    for (const q of [{ x: s.x, y: cy }, { x: s.x + s.w, y: cy }, { x: cx, y: s.y }, { x: cx, y: s.y + s.h }]) {
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d <= tol && (!best || d < best.d)) best = { x: q.x, y: q.y, d };
+    }
+  }
+  return best;
+}
+
+/** Lado libre de una pared que va de A a B por el borde de una escalera: 1, -1 (lado +n / -n) o 0. */
+export function freeSide(A, B) {
+  const L = Math.hypot(B.x - A.x, B.y - A.y), n = { x: -(B.y - A.y) / L, y: (B.x - A.x) / L };
+  for (const s of stairList()) {
+    const c = stairCenter(s);
+    for (const k of ['x', 'y']) {
+      const o = k === 'x' ? 'y' : 'x', size = k === 'x' ? 'w' : 'h', os = k === 'x' ? 'h' : 'w';
+      for (const v of [s[k], s[k] + s[size]]) {
+        if (Math.abs(A[k] - v) > 0.5 || Math.abs(B[k] - v) > 0.5) continue;
+        if (Math.min(Math.max(A[o], B[o]), s[o] + s[os]) - Math.max(Math.min(A[o], B[o]), s[o]) < 1) continue;
+        return (c.x - A.x) * n.x + (c.y - A.y) * n.y > 0 ? -1 : 1;
+      }
+    }
+  }
+  return 0;
+}
+
 export function stairAt(p) {
   return stairList().reverse().find((s) => p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h) || null;
 }
@@ -105,7 +139,11 @@ export function snapStairs(list, tol) {
       const k = Math.abs(g.u.x) < 1e-4 ? 'x' : Math.abs(g.u.y) < 1e-4 ? 'y' : null;
       if (!k) continue;
       const o = k === 'x' ? 'y' : 'x', a = Math.min(g.A[o], g.B[o]), b = Math.max(g.A[o], g.B[o]);
-      for (const off of [g.o1, g.o2]) test(s, k, g.A[k] + g.n[k] * off, a, b);
+      for (const off of [g.o1, g.o2]) {
+        const face = g.A[k] + g.n[k] * off;
+        test(s, k, face, a, b);
+        for (const end of [a, b]) test(s, o, end, face, face); // puntas de la pared
+      }
     }
   }
   return best;

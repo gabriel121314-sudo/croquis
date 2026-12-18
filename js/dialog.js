@@ -172,7 +172,8 @@ export function openMeasureDialog(cfg) {
 
 /**
  * Diálogo de texto (usa el teclado del sistema).
- * cfg = { title, note?, value?, chips?: string[], okLabel?, onOk(text), onCancel?(), onDelete?() }
+ * cfg = { title, note?, value?, chips?: string[], okLabel?, onOk(text), onCancel?(), onDelete?(),
+ *   extra?: { label, onClick(text) } (segundo botón para aceptar) }
  */
 export function openTextDialog(cfg) {
   closeDialog(false);
@@ -187,6 +188,7 @@ export function openTextDialog(cfg) {
       <button class="btn cancel" data-act="cancel">${cfg.cancelLabel || 'Cancelar'}</button>
       <button class="btn ok" data-act="ok">${cfg.okLabel || 'OK'}</button>
     </div>
+    ${cfg.extra ? `<button class="btn cancel" data-act="extra">${cfg.extra.label}</button>` : ''}
     ${cfg.onDelete ? '<button class="btn danger" data-act="delete">Borrar texto</button>' : ''}`;
   const input = el.querySelector('#dlg-text');
   input.value = cfg.value || '';
@@ -202,6 +204,7 @@ export function openTextDialog(cfg) {
     if (t.dataset.chip) { input.value = t.dataset.chip; input.focus(); return; }
     if (t.dataset.act === 'ok') return ok();
     if (t.dataset.act === 'cancel') return closeDialog(true);
+    if (t.dataset.act === 'extra') { const text = input.value.trim(); closeDialog(false); return cfg.extra.onClick(text); }
     if (t.dataset.act === 'delete') { closeDialog(false); cfg.onDelete(); }
   }
   function onKey(e) {
@@ -216,6 +219,39 @@ export function openTextDialog(cfg) {
   input.addEventListener('keydown', onKey);
   el.hidden = false;
   setTimeout(() => { input.focus(); input.select(); }, 50);
+}
+
+/**
+ * Lista de croquis guardados.
+ * cfg = { title, items: [{ id, name, date, current }], onNew(), onOpen(id), onRename(id), onDelete(id) }
+ */
+export function openListDialog(cfg) {
+  closeDialog(false);
+  current = { cfg, st: {} };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  el.classList.remove('wide');
+  el.innerHTML = `<h2>${cfg.title}</h2>
+    <div class="row"><button class="btn ok" data-act="new">Lienzo nuevo</button></div>
+    ${cfg.items.length ? '' : '<p class="note">Todavía no hay croquis guardados.</p>'}
+    <div class="sk-list">${cfg.items.map((s) => `<div class="sk ${s.current ? 'current' : ''}" data-id="${esc(s.id)}">
+      <div><b>${esc(s.name)}</b><br><small>${esc(s.date)}${s.current ? ' · abierto ahora' : ''}</small></div>
+      <div class="row">${s.current ? '' : '<button class="chip" data-act="open">Abrir</button>'}
+        <button class="chip" data-act="rename">Renombrar</button><button class="chip" data-act="delete">Borrar</button></div>
+    </div>`).join('')}</div>
+    <div class="row"><button class="btn cancel" data-act="cancel">Cerrar</button></div>`;
+  function onClick(e) {
+    const t = e.target.closest('button');
+    if (!t) return;
+    const id = t.closest('.sk')?.dataset.id, act = t.dataset.act;
+    if (act === 'cancel') return closeDialog(true);
+    if (act === 'delete' && !t.classList.contains('sure')) { t.classList.add('sure'); t.textContent = '¿Seguro?'; return; }
+    closeDialog(false);
+    ({ new: cfg.onNew, open: cfg.onOpen, rename: cfg.onRename, delete: cfg.onDelete })[act](id);
+  }
+  current.cleanup = () => el.removeEventListener('click', onClick);
+  el.addEventListener('click', onClick);
+  el.hidden = false;
+  el.scrollTop = 0;
 }
 
 export function closeDialog(cancelled) {

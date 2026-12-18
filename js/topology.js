@@ -6,7 +6,7 @@
 // Si no tiene habitación (suelta) o divide un espacio en dos, el grosor va centrado.
 // El lado se recuerda en la pared (off: -1, 0, 1) para que nada se corra cuando después
 // se arma o se borra otra habitación al lado.
-import { doc, wallList, wallThick } from './model.js';
+import { doc, wallList, wallThick, calcThick } from './model.js';
 import { sub, add, mul, norm, cross, dist } from './geom.js';
 
 /** Resultado del último cálculo (se rehace en cada dibujo). */
@@ -74,9 +74,10 @@ export function rebuild() {
     else if (ri && !li) roomSide = -1;
     if (w.off == null && (li || ri)) w.off = -roomSide;
     ({ o1, o2 } = sideOffsets(w));
+    const { o1: m1, o2: m2 } = sideOffsets(w, calcThick(w)); // caras con que se mide
     // Pared entre dos espacios distintos (no una pared suelta dentro de uno solo)
     const shared = li && ri && left !== right;
-    geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, shared, len: dist(A, B) };
+    geo[w.id] = { w, A, B, u, n, t, o1, o2, m1, m2, roomSide, shared, len: dist(A, B) };
   }
 
   G = { star, faces, faceOf, geo, ...faceRuns(star, faces, faceOf, geo), center: {} };
@@ -112,8 +113,8 @@ export function rebuild() {
  * Bordes de una pared respecto de su línea de esquinas. `base` es la cara que no se mueve
  * si cambia el grosor (0 = la línea misma); `off`, hacia qué lado crece.
  */
-export function sideOffsets(w) {
-  const t = wallThick(w), b = w.base || 0;
+export function sideOffsets(w, t = wallThick(w)) {
+  const b = w.base || 0;
   if (w.off === -1) return { o1: b - t, o2: b };
   if (w.off === 1) return { o1: b, o2: b + t };
   return { o1: -t / 2, o2: t / 2 };
@@ -130,7 +131,7 @@ export const polyArea = (P) => P.reduce((s, p, i) => s + cross(p, P[(i + 1) % P.
 export function faceLine(h, geo) {
   const g = geo[h.w.id], fwd = h.from === h.w.a;
   const u = fwd ? g.u : mul(g.u, -1);
-  return { u, n: { x: -u.y, y: u.x }, off: fwd ? g.o2 : -g.o1 };
+  return { u, n: { x: -u.y, y: u.x }, off: fwd ? g.m2 : -g.m1 };
 }
 
 /** Distancia, a lo largo de la cara h, entre la esquina y el cruce con la cara k (0 si son paralelas). */
@@ -183,7 +184,7 @@ export function bodyAt(nodeId, dir) {
 export function bodyAcross(g, dir) {
   const c = dir.x * g.n.x + dir.y * g.n.y;
   if (Math.abs(c) < 0.3) return 0;
-  return c > 0 ? g.o2 / c : g.o1 / c;
+  return c > 0 ? g.m2 / c : g.m1 / c;
 }
 
 /** La media-pared k sigue derecho a h y es la misma pared (cortada por otra en ese punto). */

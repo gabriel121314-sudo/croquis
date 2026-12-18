@@ -1,4 +1,4 @@
-// Croquis de terreno — etapas 1 a 7.
+// Croquis de terreno: interfaz, herramientas y gestos.
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
@@ -8,11 +8,14 @@ import { detachRoom, movingNodes, isRoomFixed } from './move.js';
 import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, markPoint, local } from './openings.js';
 import { choices, movable, canChooseShift, applyLength, takeState, putState } from './resize.js';
 import { normalize, snapRoom, fuse, eraseWall, ghostAt, ghostList, restoreGhost } from './join.js';
-import { stairList, groupOf, stairCenter, addStair, stairAt, joinTouching, separate, deleteStair, resizeStair, turnStair, snapStairs } from './stairs.js';
+import { stairList, groupOf, stairCenter, addStair, stairAt, joinTouching, separate, deleteStair, resizeStair, turnStair, snapStairs, stairCorners, stairEdgeAt, freeSide } from './stairs.js';
 import { looseArea } from './calc.js';
 import { buildPdf } from './pdf.js';
+import { pieceAt, uniteCrossings } from './cross.js';
+import { pickArea, shiftTo, covers, paste } from './copy.js';
+import { putSketch, getSketch, deleteSketch, listSketches } from './store.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
-import { openMeasureDialog, openTextDialog, isDialogOpen, closeDialog } from './dialog.js';
+import { openMeasureDialog, openTextDialog, openListDialog, isDialogOpen, closeDialog } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
 import { ICONS } from './icons.js';
 import { dist, sub, add, mul, norm, rotate, cross, deg, rad, projSeg } from './geom.js';
@@ -22,13 +25,17 @@ const svg = document.getElementById('canvas');
 const hintEl = document.getElementById('hint');
 const toastEl = document.getElementById('toast');
 
-const ROOM_NAMES = ['Living', 'Comedor', 'Cocina', 'Dormitorio', 'Baño', 'Pasillo', 'Oficina', 'Logia', 'Terraza', 'Bodega'];
+const ROOM_NAMES = ['Living', 'Comedor', 'Cocina', 'Dormitorio', 'Baño', 'Pasillo', 'Oficina', 'Logia', 'Terraza', 'Bodega',
+  'Hall', 'Recibidor', 'Closet', 'Walking closet', 'Despensa', 'Balcón', 'Patio trasero', 'Patio delantero'];
 
 // ---------------- Estado de la interfaz ----------------
 const ui = {
-  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'rotate' | 'lock' | null (mover)
+  tool: 'wall',        // 'wall' | 'half' | 'erase' | 'text' | 'door' | 'win' | 'vano' | 'tape' | 'rotate' | 'lock' | 'copy' | null (mover)
   preview: null,
   eraseTarget: null,
+  erasePiece: null,    // tramo entre cruces que borraría la goma
+  copyRect: null,      // recuadro de lo que se va a copiar
+  paste: null,         // copia por pegar: { sel, d, bad }
   selected: null,      // paredes (ids) con su panel abierto
   anchor: null,        // esquina que queda fija al cambiar un largo
   draft: null,         // puerta/ventana/vano que se está por poner
@@ -56,6 +63,7 @@ function changed({ prompt = true } = {}) {
   rebuild();
   const created = syncRooms();
   M.saveLocal();
+  autosave();
   redraw();
   if (prompt) askNames(created);
   else created.forEach((r) => (r.asked = true));
@@ -119,7 +127,9 @@ function setupToolbar() {
       { id: 'stairs', label: 'Escalera', icon: 'stairs', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
       { id: 'rotate', label: 'Girar 90°', icon: 'rotate', kind: 'tool' },
-      { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
+      { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },
+      { id: 'copy', label: 'Copiar', icon: 'copy', kind: 'tool' },
+      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
     ],
     topItems: [
       { id: 'undo', label: 'Deshacer', icon: 'undo', kind: 'action', onClick: doUndo },
@@ -129,7 +139,8 @@ function setupToolbar() {
       { id: 'unit', label: '', kind: 'action', onClick: toggleUnit },
       { id: 'snap', label: '', kind: 'action', onClick: toggleSnap },
       { id: 'fit', label: 'Encuadrar', icon: 'fit', kind: 'action', onClick: fitAll },
-      { id: 'file', label: 'Archivo', icon: 'file', kind: 'action', onClick: exportFile },
+      { id: 'clients', label: 'Clientes', icon: 'clients', kind: 'action', onClick: openClients },
+      { id: 'save', label: 'Guardar', icon: 'save', kind: 'action', onClick: () => openSave() },
       { id: 'std', label: 'Estándar', icon: 'settings', kind: 'action', onClick: openStandards },
     ],
     onTool: (id) => {
@@ -142,7 +153,7 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
-  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'stairs', 'text', 'rotate', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
+  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'stairs', 'text', 'rotate', 'lock', 'copy', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
   const alb = prefs.wallType === 'albanileria';
@@ -153,6 +164,7 @@ function updateButtons() {
 
 function setTool(t) {
   wallTool.reset();
+  copyTool.reset();
   ui.tool = t;
   ui.eraseTarget = null;
   ui.draft = null;
@@ -171,12 +183,13 @@ function toolHint() {
   else if (ui.tool === 'tape') setHint('Toca la pared, cerca de la esquina desde donde quieres medir');
   else if (ui.tool === 'rotate') setHint('Toca dentro de una habitación, o una escalera, para girarla 90°');
   else if (ui.tool === 'lock') setHint('Toca una esquina o una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
+  else if (ui.tool === 'copy') setHint(ui.paste ? 'Toca un lugar libre de la hoja para pegar la copia' : 'Encierra con el dedo lo que quieres copiar, o da un toque para copiar todo el croquis');
   else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto, o arrastra uno para moverlo');
   else setHint('Arrastra una habitación, escalera o texto para moverlo. Deja el dedo apretado para editar.');
 }
 
-function doUndo() { closeDialog(true); wallTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
-function doRedo() { closeDialog(true); wallTool.reset(); if (M.redo()) { toolHint(); changed({ prompt: false }); } }
+function doUndo() { closeDialog(true); wallTool.reset(); copyTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
+function doRedo() { closeDialog(true); wallTool.reset(); copyTool.reset(); if (M.redo()) { toolHint(); changed({ prompt: false }); } }
 
 function toggleSnap() {
   prefs.snapAngle = !prefs.snapAngle;
@@ -225,13 +238,16 @@ function findNode(wp, maxPx = CORNER_PX) {
  */
 function findAnchor(wp) {
   const n = findNode(wp), m = markAt(wp, px(CORNER_PX));
+  const near = n ? Math.min(dist(n, wp), dist(G.center[n.id] || n, wp)) : Infinity;
+  const c = stairCorners().map((q) => ({ ...q, stair: true, d: dist(q, wp) })).sort((p, q) => p.d - q.d)[0];
+  if (c && c.d < px(CORNER_PX) && c.d < near && !(m && dist(markPoint(m), wp) <= c.d)) return n && dist(c, n) < CLOSE_CM ? n : c;
   if (!m) return n;
   const P = markPoint(m);
-  if (n && (dist(P, n) < 2 || Math.min(dist(n, wp), dist(G.center[n.id] || n, wp)) < dist(P, wp))) return n;
+  if (n && (dist(P, n) < 2 || near < dist(P, wp))) return n;
   return { id: m.id, x: P.x, y: P.y, mark: m };
 }
 /** Lo que tapa la pared o la esquina de llegada, mirando en la dirección dir. */
-const anchorBody = (t, dir) => (t.mark ? bodyAcross(G.geo[t.mark.wall], dir) : bodyAt(t.id, dir));
+const anchorBody = (t, dir) => (t.stair ? 0 : t.mark ? bodyAcross(G.geo[t.mark.wall], dir) : bodyAt(t.id, dir));
 
 const findWall = (wp) => wallAt(wp, px(20));
 
@@ -291,6 +307,8 @@ function placeWall(start, a, startExt, dir, len, opts) {
     const cos = c.x * dir.x + c.y * dir.y;
     if (Math.abs(cos) > 0.9999) { w.off = cos > 0 ? o.off : -o.off; if (o.base) w.base = cos > 0 ? o.base : -o.base; }
   }
+  // Al borde de una escalera, el grosor va hacia afuera de ella
+  if (w.off == null) { const s = freeSide(M.doc.nodes[a], M.doc.nodes[b]); if (s) w.off = s; }
 }
 
 /** ¿Ya hay una pared que sale de esa esquina en la misma dirección? */
@@ -334,7 +352,9 @@ const wallTool = {
     if (!this.pending) {
       const n = findAnchor(wp);
       if (n?.mark) this.pending = { start: { x: n.x, y: n.y }, startNode: null, startWall: n.mark.wall, startMark: n.id, firstDone: false };
+      else if (n?.stair) this.pending = this.fromStair(n);
       else if (n) this.pending = { start: { x: n.x, y: n.y }, startNode: n.id, firstDone: false };
+      else if (!wallBodyAt(wp, px(TOUCH_PX)) && stairEdgeAt(wp, px(TOUCH_PX))) this.pending = this.fromStair(stairEdgeAt(wp, px(TOUCH_PX)));
       else {
         // Empezar sobre una pared: se parte en ese punto (al confirmar).
         const hit = wallBodyAt(wp, px(TOUCH_PX));
@@ -345,6 +365,12 @@ const wallTool = {
     }
     this.drag = { downS: sp, cur: wp, moved: false };
     this.showDrag();
+  },
+
+  /** Empezar en el borde de una escalera; si ahí mismo hay una pared, sale de esa pared. */
+  fromStair(q) {
+    const hit = wallBodyAt(q, CLOSE_CM);
+    return { start: hit ? hit.q : { x: q.x, y: q.y }, startNode: null, startWall: hit?.wall.id, startMark: q.id, firstDone: false };
   },
 
   move(sp, wp) {
@@ -513,6 +539,7 @@ const floorChoice = (value) => ({
 function startRect(tool) {
   const stairs = tool === 'stairs';
   wallTool.reset();
+  copyTool.reset();
   ui.tool = tool;
   ui.eraseTarget = null;
   updateButtons();
@@ -633,9 +660,14 @@ function openWallPanel(w, wp) {
       if (problem) return `<span class="warn">${problem}</span>`;
       // Pared suelta: cuentan sus dos caras
       const both = looseArea(w) === null ? 1 : 2;
+      if (both === 2) {
+        const list = selOf(v).walls.map((id) => M.doc.walls[id]);
+        const sum = list.reduce((s, x) => s + (looseArea(x, v.height > 0 ? v.height : undefined) || 0), 0);
+        return `Superficie (dos caras, sin lo que tapa una escalera): <b>${fmtArea(sum)}</b>`;
+      }
       const holes = selOf(v).walls.flatMap(M.attachedTo).filter((o) => o.kind).reduce((s, o) => s + M.openW(o) * Math.min(M.openH(o), v.height), 0);
-      const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, (v.len * v.height - holes) * both)) : '—';
-      return `Superficie (${both === 2 ? 'dos caras' : 'una cara'}): <b>${a}</b>`;
+      const a = (v.len > 0 && v.height > 0) ? fmtArea(Math.max(0, v.len * v.height - holes)) : '—';
+      return `Superficie (una cara): <b>${a}</b>`;
     },
     valid: (v) => !problem && !(resized(v) && fixedEnd(v) === null),
     onChange: (v, api) => {
@@ -770,19 +802,35 @@ const textTool = {
 // ---------------- Herramienta goma ----------------
 const eraseTool = {
   target(wp) { return (findText(wp) || markAt(wp, px(22)) || openingAt(wp, px(12)) || findWall(wp) || ghostAt(wp, px(20)) || stairAt(wp))?.id || null; },
-  down(sp, wp) { ui.eraseTarget = this.target(wp); render(ui); },
-  move(sp, wp) {
-    const id = this.target(wp);
-    if (id !== ui.eraseTarget) { ui.eraseTarget = id; render(ui); }
+  id: null,
+  /** Apunta a un elemento. Si es una pared cruzada por otras, solo a su tramo entre cruces. */
+  aim(wp) {
+    this.id = this.target(wp);
+    const w = M.doc.walls[this.id];
+    ui.erasePiece = w ? pieceAt(w, wp) : null;
+    ui.eraseTarget = ui.erasePiece ? null : this.id;
+    render(ui);
   },
+  down(sp, wp) { this.aim(wp); },
+  move(sp, wp) { this.aim(wp); },
   up() {
-    const id = ui.eraseTarget;
-    ui.eraseTarget = null;
+    const id = this.id, piece = ui.erasePiece;
+    this.id = ui.eraseTarget = ui.erasePiece = null;
     if (!id) return render(ui);
     const wall = M.doc.walls[id] || M.doc.walls[M.doc.openings[id]?.wall];
     if (wall?.fixed) { toast('Pared fijada: suéltala con el Candado para borrar'); return render(ui); }
     if (M.doc.stairs[id]?.fixed) { toast('Escalera fijada: suéltala con el Candado para borrar'); return render(ui); }
     M.checkpoint();
+    if (piece) {
+      const mid = { x: (piece.A.x + piece.B.x) / 2, y: (piece.A.y + piece.B.y) / 2 };
+      uniteCrossings(wall);
+      rebuild();
+      syncRooms();
+      const at = (w) => projSeg(mid, M.doc.nodes[w.a], M.doc.nodes[w.b]).d;
+      eraseWall(M.wallList().sort((p, q) => at(p) - at(q))[0].id);
+      toolHint();
+      return changed({ prompt: false }); // los recortes que quedan no preguntan nombre
+    }
     if (M.doc.walls[id]) eraseWall(id);
     else if (M.doc.ghosts[id]) { if (!restoreGhost(id)) toast('Ese tramo ya no calza en el croquis'); }
     else if (M.doc.stairs[id]) deleteStair(M.doc.stairs[id]);
@@ -790,7 +838,56 @@ const eraseTool = {
     toolHint();
     changed();
   },
-  cancelGesture() { ui.eraseTarget = null; render(ui); },
+  cancelGesture() { this.id = ui.eraseTarget = ui.erasePiece = null; render(ui); },
+};
+
+// ---------------- Copiar y pegar (antes y después) ----------------
+const copyTool = {
+  sel: null, // lo copiado, esperando que se toque dónde pegarlo
+  reset() { this.sel = null; ui.copyRect = null; ui.paste = null; },
+  down(sp, wp) {
+    if (this.sel) return this.aim(wp);
+    this.downS = sp; this.w0 = wp; this.moved = false;
+  },
+  move(sp, wp) {
+    if (this.sel) return this.aim(wp);
+    if (!this.moved && dist(sp, this.downS) < 12) return;
+    this.moved = true;
+    const a = this.w0;
+    ui.copyRect = { x0: Math.min(a.x, wp.x), x1: Math.max(a.x, wp.x), y0: Math.min(a.y, wp.y), y1: Math.max(a.y, wp.y) };
+    render(ui);
+  },
+  aim(wp) {
+    const d = shiftTo(this.sel, wp);
+    ui.paste = { sel: this.sel, d, bad: covers(this.sel, d) };
+    render(ui);
+  },
+  up(sp, wp) {
+    if (this.sel) {
+      this.aim(wp);
+      if (ui.paste.bad) return toast('Ahí queda encima de otra cosa. Toca un lugar libre.');
+      M.checkpoint();
+      paste(this.sel, ui.paste.d);
+      this.reset();
+      ui.tool = null;
+      toolHint();
+      changed({ prompt: false });
+      fitAll();
+      return toast('Copia pegada');
+    }
+    const sel = pickArea(ui.copyRect);
+    ui.copyRect = null;
+    if (!sel) { render(ui); return toast(this.moved ? 'No quedó nada completo dentro del recuadro' : 'Todavía no hay nada dibujado'); }
+    // Se muestra la copia a la derecha de todo, con espacio libre a la vista
+    this.sel = sel;
+    const d = { x: Math.max(...allPoints().map((p) => p.x), sel.box.x1) + 100 - sel.box.x0, y: 0 };
+    ui.paste = { sel, d, bad: false };
+    fitTo([...allPoints(), { x: sel.box.x1 + d.x, y: sel.box.y1 }], toolbarWidth());
+    applyView();
+    toolHint();
+    redraw();
+  },
+  cancelGesture() { ui.copyRect = null; render(ui); },
 };
 
 // ---------------- Mover habitaciones y textos ----------------
@@ -1109,37 +1206,153 @@ const lockTool = {
   },
 };
 
-// ---------------- Archivo PDF ----------------
+// ---------------- Guardar, terminar y lista de clientes ----------------
 const today = () => {
   const d = new Date(), p = (n) => String(n).padStart(2, '0');
   return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}`;
 };
 
-function exportFile() {
-  if (!allPoints().length) return toast('Todavía no hay nada dibujado');
-  const old = prefs.client;
-  openTextDialog({
+// prefs.client = croquis abierto: { id, name, date }. Sin nombre todavía: null.
+let saveTimer = null;
+/** Guarda solo, un momento después de cada cambio, si el croquis ya tiene cliente. */
+function autosave() {
+  clearTimeout(saveTimer);
+  if (prefs.client) saveTimer = setTimeout(() => saveNow().catch(() => toast('No se pudo guardar en la tablet')), 600);
+}
+async function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const c = prefs.client;
+  if (!c) return;
+  if (!c.id) { // nombre puesto con una versión anterior
+    if (!hasDrawing()) { prefs.client = null; return savePrefs(); }
+    c.id = newSketchId();
+    savePrefs();
+  }
+  await putSketch({ ...c, updated: Date.now(), doc: JSON.parse(JSON.stringify(M.doc)) });
+}
+const newSketchId = () => 's' + Date.now().toString(36);
+const hasDrawing = () => allPoints().length > 0 || Object.keys(M.doc.texts).length > 0;
+
+/** ¿Ya hay otro croquis con ese nombre? */
+async function nameTaken(name, id) {
+  const key = (s) => s.trim().toLowerCase();
+  return (await listSketches()).some((s) => s.id !== id && key(s.name) === key(name));
+}
+
+/** Pregunta el nombre del cliente y guarda el croquis abierto. then(name) sigue después. */
+function askClient({ title, note, okLabel, value, extra, then }) {
+  const go = (next) => async (name) => {
+    const again = (msg) => { toast(msg); askClient({ title, note, okLabel, value: name, extra, then }); };
+    if (!name) return again('Escribe el nombre del cliente');
+    try {
+      const old = prefs.client;
+      if (await nameTaken(name, old?.id)) return again('Ya hay un croquis con ese nombre. Agrégale algo, por ejemplo «2».');
+      // La fecha queda registrada al escribir el nombre por primera vez
+      prefs.client = old ? { ...old, name } : { id: newSketchId(), name, date: today() };
+      savePrefs();
+      await saveNow();
+      navigator.storage?.persist?.();
+    } catch { return toast('No se pudo guardar. Tu dibujo sigue en la pantalla.'); }
+    next(name);
+  };
+  openTextDialog({ title, note, okLabel, value: value ?? prefs.client?.name ?? '', onOk: go(then), extra: extra && { label: extra.label, onClick: go(extra.then) } });
+}
+
+/** Cambia lo que está en pantalla por otro croquis guardado, o por un lienzo en blanco. */
+function showSketch(s) {
+  clearTimeout(saveTimer);
+  nameQueue.length = 0;
+  M.openDoc(s?.doc);
+  prefs.client = s ? { id: s.id, name: s.name, date: s.date } : null;
+  savePrefs();
+  Object.assign(ui, { preview: null, selected: null, anchor: null, editing: null, selectedRoom: null });
+  rebuild();
+  syncRooms();
+  fitTo(allPoints(), toolbarWidth());
+  applyView();
+  setTool(s ? null : 'wall');
+}
+
+function downloadPdf() {
+  const { name, date } = prefs.client, bytes = buildPdf(name, date);
+  if (!bytes) return false;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  a.download = `${name.replace(/[\\/:*?"<>|]/g, ' ').trim()} ${date}.pdf`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return true;
+}
+
+function openSave() {
+  if (!hasDrawing()) return toast('Todavía no hay nada dibujado');
+  const pdf = () => { try { return downloadPdf(); } catch (e) { console.error(e); return false; } };
+  askClient({
     title: 'Nombre del cliente',
-    note: 'El archivo se guarda con este nombre y la fecha.',
-    value: old?.name || '',
-    okLabel: 'Crear PDF',
-    onOk: (name) => {
-      if (!name) return toast('Escribe el nombre del cliente');
-      // La fecha queda registrada al escribir el nombre
-      if (old?.name !== name) { prefs.client = { name, date: today() }; savePrefs(); }
-      const { date } = prefs.client;
-      const bytes = buildPdf(name, date);
-      if (!bytes) return toast('No se pudo crear el archivo');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-      a.download = `${name.replace(/[\\/:*?"<>|]/g, ' ').trim()} ${date}.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      toast('PDF guardado en Descargas');
+    note: 'Se guarda en Clientes y se crea el PDF en Descargas.',
+    okLabel: 'Guardar y terminar',
+    then: () => {
+      if (!pdf()) return toast('El croquis se guardó, pero no se pudo crear el PDF');
+      showSketch(null);
+      toast('Guardado. Lienzo nuevo listo.');
+    },
+    extra: { label: 'Guardar y seguir dibujando', then: () => toast(pdf() ? 'Croquis y PDF guardados' : 'El croquis se guardó, pero no se pudo crear el PDF') },
+  });
+}
+
+/** Antes de salir del croquis abierto: queda guardado (si no tiene nombre, se pide). */
+async function leaveSketch(then) {
+  if (prefs.client) {
+    try { await saveNow(); } catch { return toast('No se pudo guardar. Tu dibujo sigue en la pantalla.'); }
+    return then();
+  }
+  if (!hasDrawing()) return then();
+  askClient({ title: 'Croquis sin guardar', note: 'Escribe el nombre del cliente para no perder lo que está en pantalla.', okLabel: 'Guardar', then });
+}
+
+async function openClients() {
+  closeDialog(true);
+  let list;
+  try { await saveNow(); list = await listSketches(); } catch { return toast('No se pudo abrir la lista'); }
+  const id0 = prefs.client?.id;
+  const failed = () => toast('No se pudo completar');
+  openListDialog({
+    title: 'Clientes',
+    items: list.map((s) => ({ id: s.id, name: s.name, date: s.date, current: s.id === id0 })),
+    onNew: () => leaveSketch(() => { showSketch(null); toast('Lienzo nuevo listo'); }),
+    onOpen: (id) => leaveSketch(async () => {
+      try { const s = await getSketch(id); if (s) showSketch(s); else failed(); } catch { failed(); }
+    }),
+    onRename: (id) => {
+      const s = list.find((x) => x.id === id);
+      openTextDialog({
+        title: 'Nombre del cliente', value: s.name, okLabel: 'Guardar', onCancel: openClients,
+        onOk: async (name) => {
+          try {
+            if (name && name !== s.name) {
+              if (await nameTaken(name, id)) toast('Ya hay un croquis con ese nombre');
+              else {
+                await putSketch({ ...(await getSketch(id)), name });
+                if (id === prefs.client?.id) { prefs.client.name = name; savePrefs(); }
+              }
+            }
+          } catch { failed(); }
+          openClients();
+        },
+      });
+    },
+    onDelete: async (id) => {
+      try {
+        if (id === prefs.client?.id) { clearTimeout(saveTimer); await deleteSketch(id); showSketch(null); } else await deleteSketch(id);
+        toast('Croquis borrado');
+      } catch { failed(); }
+      openClients();
     },
   });
 }
 
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveNow().catch(() => {}); });
 // ---------------- Gestos ----------------
 const pointers = new Map();
 let gesture = null; // { type: 'tool' | 'pinch' | 'pan' | 'move' | 'none', ... }
@@ -1150,6 +1363,7 @@ function activeTool() {
   if (ui.tool === 'wall' || ui.tool === 'half') return wallTool;
   if (ui.tool === 'erase') return eraseTool;
   if (ui.tool === 'text') return textTool;
+  if (ui.tool === 'copy') return copyTool;
   if (NAMES[ui.tool]) return openingTool;
   if (ui.tool === 'tape') return tapeTool;
   if (ui.tool === 'lock') return lockTool;
@@ -1163,6 +1377,7 @@ function cancelLongPress() {
 
 function startLongPress(sp) {
   cancelLongPress();
+  if (ui.paste) return;
   const wp = toWorld(sp);
   longPress = {
     sp,

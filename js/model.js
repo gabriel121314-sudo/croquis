@@ -14,15 +14,21 @@ export let doc = loadLocal() || emptyDoc();
 function loadLocal() {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (!(d && d.nodes && d.walls)) return null;
-    d.rooms ||= {};
-    d.texts ||= {};
-    d.openings ||= {};
-    d.marks ||= {};
-    d.stairs ||= {};
-    d.ghosts ||= {};
-    return d;
+    return d && d.nodes && d.walls ? complete(d) : null;
   } catch { return null; }
+}
+/** Agrega lo que le falte a un croquis guardado con una versión anterior. */
+function complete(d) {
+  for (const k of ['rooms', 'texts', 'openings', 'marks', 'stairs', 'ghosts']) d[k] ||= {};
+  return d;
+}
+/** Cambia el lienzo por otro croquis, o por uno en blanco. Empieza un historial nuevo. */
+export function openDoc(d) {
+  doc = d ? complete(JSON.parse(JSON.stringify(d))) : emptyDoc();
+  undoStack.length = 0;
+  redoStack.length = 0;
+  clearTimeout(saveTimer);
+  localStorage.setItem(STORE_KEY, JSON.stringify(doc));
 }
 
 // ---------- Textos libres ----------
@@ -165,7 +171,7 @@ export function rejoin(nodeId) {
   if (ws.length !== 2) return;
   const [p, q] = ws;
   const same = (k) => p[k] === q[k];
-  if (!(same('kind') && same('type') && same('thick') && same('height')) || p.own || q.own) return;
+  if (!(same('kind') && same('type') && same('thick') && same('height') && same('mt')) || p.own || q.own) return;
   // El grosor debe ir hacia el mismo lado (q puede estar dibujada en sentido contrario)
   const flip = (p.a === nodeId) === (q.a === nodeId) ? -1 : 1;
   if ((p.off || 0) !== flip * (q.off || 0) || (p.off && Math.abs((p.base || 0) - flip * (q.base || 0)) > 0.01)) return;
@@ -184,10 +190,10 @@ export function rejoin(nodeId) {
   delete doc.nodes[nodeId];
 }
 
-export function wallThick(w) {
-  if (w.thick != null) return w.thick;
-  return stdThick(w.type);
-}
+/** Grosor con que se dibuja: el escrito a mano o el estándar. */
+export const wallThick = (w) => w.thick ?? calcThick(w);
+/** Grosor con que se mide y calcula: siempre el estándar de su tipo (mt = el mayor, al unir dos tipos). */
+export const calcThick = (w) => w.mt ?? stdThick(w.type);
 export const stdThick = (type) => (type === 'albanileria' ? settings.albanileria : settings.tabique);
 
 export function wallHeight(w) {

@@ -2,12 +2,15 @@
 import { doc, degree } from './model.js';
 import { view } from './view.js';
 import { sub, add, mul, norm, deg, cross, dist } from './geom.js';
-import { fmtLen } from './format.js';
+import { fmtLen, fmtArea } from './format.js';
 import { rebuild } from './topology.js';
-import { roomFaces, roomCenter } from './rooms.js';
+import { roomFaces } from './rooms.js';
 import { span, markPoint } from './openings.js';
 import { hkey } from './topology.js';
 import { stairList, groupOf } from './stairs.js';
+import { summary } from './calc.js';
+import { placeName, textBox, boxOf } from './labels.js';
+import { stairCorners } from './stairs.js';
 import { ghostList } from './join.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -39,6 +42,8 @@ function simplePoly(A, B, t) {
   return [add(A, mul(n, h)), add(B, mul(n, h)), add(B, mul(n, -h)), add(A, mul(n, -h))];
 }
 
+let taken = []; // cajas de las medidas ya escritas, para no taparlas con los nombres
+
 /** Texto paralelo a AB, desplazado `off` en la dirección `nrm` y siempre legible (no al revés). */
 function textAt(A, B, nrm, off, text, cls, fs, locked) {
   const u = norm(sub(B, A));
@@ -46,6 +51,7 @@ function textAt(A, B, nrm, off, text, cls, fs, locked) {
   if (ang > 90 || ang <= -90) ang += 180;
   const mid = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
   const p = add(mid, mul(nrm, off));
+  taken.push(textBox(p, text + (locked ? '  ' : ''), fs, ang));
   let lock = '';
   if (locked) {
     // Candadito justo al lado de la medida
@@ -140,15 +146,9 @@ export function render(ui = {}) {
   let rooms = '', outline = '', fill = '', labels = '', overlay = '', openings = '';
   if (!file) svgRoot.classList.toggle('lock-mode', ui.tool === 'lock');
 
-  // Habitaciones: nombre al centro (las áreas solo van en el resumen del archivo)
-  for (const { room, face } of roomFaces()) {
-    if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.clear)}"/>`;
-    const c = roomCenter(face.clear);
-    if (file && !room.name) continue; // en el archivo no se escribe "Sin nombre"
-    const nm = room.name || 'Sin nombre';
-    labels += `<text class="room-name ${room.name ? '' : 'empty'}" x="${f(c.x)}" y="${f(c.y)}" font-size="${f(fs * 1.2)}"
-      stroke-width="${f(fs * 0.3)}" text-anchor="middle" dominant-baseline="central">${esc(nm)}</text>`;
-  }
+  taken = [];
+  const faces = roomFaces();
+  for (const { room, face } of faces) if (ui.selectedRoom === room.id) rooms += `<polygon class="room-sel" points="${pts(face.clear)}"/>`;
 
   const stairs = stairsSvg(ui, fs);
   rooms += stairs.shapes;
@@ -157,6 +157,7 @@ export function render(ui = {}) {
   // Textos libres
   for (const t of Object.values(doc.texts)) {
     const cls = 'free-text' + (ui.eraseTarget === t.id ? ' erase-target' : '');
+    taken.push(textBox(t, t.text, fs * 1.1));
     labels += `<text class="${cls}" x="${f(t.x)}" y="${f(t.y)}" font-size="${f(fs * 1.1)}" stroke-width="${f(fs * 0.3)}"
       text-anchor="middle" dominant-baseline="central">${esc(t.text)}</text>`;
   }
@@ -196,6 +197,23 @@ export function render(ui = {}) {
   }
   if (ui.draft && G.geo[ui.draft.wall]) openings += openingSvg(ui.draft, G.geo[ui.draft.wall], 'draft');
 
+  // Nombre y m² de piso de cada espacio, donde no tapen ninguna medida
+  const hard = [...taken, ...Object.values(G.geo).filter((g) => G.runOf.get(hkey(g.w.id, g.w.a)).loose).map((g) => boxOf(g.poly))];
+  const soft = stairList().map((s) => ({ x0: s.x, x1: s.x + s.w, y0: s.y, y1: s.y + s.h }));
+  for (const o of Object.values(doc.openings)) {
+    const g = o.kind === 'door' && G.geo[o.wall];
+    if (!g) continue;
+    const [s, e] = span(o), at = (al, off) => add(g.A, add(mul(g.u, al), mul(g.n, off)));
+    soft.push(boxOf([at(s, 0), at(e, 0), at(s, o.side * (e - s)), at(e, o.side * (e - s))]));
+  }
+  const floors = new Map(summary().map((r) => [r.id, r.floor]));
+  for (const { room, face } of faces) {
+    for (const t of placeName(face.clear, room.name || '', fmtArea(floors.get(room.id)), fs, hard, soft)) {
+      labels += `<text class="${t.area ? 'room-area' : 'room-name'}" x="${f(t.x)}" y="${f(t.y)}" font-size="${f(t.fs)}"
+        stroke-width="${f(t.fs * 0.25)}" text-anchor="middle" dominant-baseline="central">${esc(t.text)}</text>`;
+    }
+  }
+
   if (file) return { rooms, outline, fill, openings, labels };
 
   // Marcas de wincha
@@ -216,6 +234,27 @@ export function render(ui = {}) {
       const c = G.center[n.id] || n, free = degree(n.id) === 1, on = ui.preview?.snap?.includes(n.id);
       overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : free ? 11 : 8))}" stroke-width="${f(px(on ? 4 : free ? 3 : 2.5))}"/>`;
     }
+  }
+
+  if (ui.tool === 'wall' || ui.tool === 'half') {
+    for (const c of stairCorners()) {
+      const on = ui.preview?.snap?.includes(c.id);
+      overlay += `<circle class="endpoint${on ? ' on' : ''}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(on ? 17 : 8))}" stroke-width="${f(px(on ? 4 : 2.5))}"/>`;
+    }
+  }
+  // Tramo que se va a borrar
+  if (ui.erasePiece) {
+    const { A, B } = ui.erasePiece;
+    overlay += `<line class="erase-piece" x1="${f(A.x)}" y1="${f(A.y)}" x2="${f(B.x)}" y2="${f(B.y)}"/>`;
+  }
+  // Copiar: recuadro de selección y copia por pegar
+  if (ui.copyRect) {
+    const r = ui.copyRect;
+    overlay += `<rect class="copy-rect" x="${f(r.x0)}" y="${f(r.y0)}" width="${f(r.x1 - r.x0)}" height="${f(r.y1 - r.y0)}"/>`;
+  }
+  if (ui.paste) {
+    const { sel, d } = ui.paste;
+    overlay += `<g transform="translate(${f(d.x)} ${f(d.y)})">${sel.polys.map((p) => `<polygon class="copy-shape${ui.paste.bad ? ' bad' : ''}" points="${pts(p)}"/>`).join('')}</g>`;
   }
 
   // Esquinas fijas, y todas las esquinas mientras se usa el Candado

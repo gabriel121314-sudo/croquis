@@ -7,6 +7,7 @@
 // - Escaleras: el trozo de pared que tapan se descuenta siempre; el piso, solo si se pidió.
 // - Vanos en muros de 11 cm o más: se suma su interior (dos costados y la parte de arriba) y
 //   su piso, repartidos entre los espacios que une.
+// - Un grosor cambiado a mano no altera las medidas: se usa el estándar (salvo en los vanos).
 // - Guardapolvo: perímetro interior menos el ancho de puertas y vanos (sin paredes sueltas).
 import { doc, wallList, wallThick, wallHeight, openW, openH, attachedTo } from './model.js';
 import { G, hkey, faceLine, cornerShift, clearPoly, polyArea } from './topology.js';
@@ -41,8 +42,9 @@ function behindStairs(h, seen) {
   for (const s of stairList()) {
     const cs = [[s.x, s.y], [s.x + s.w, s.y], [s.x + s.w, s.y + s.h], [s.x, s.y + s.h]]
       .map(([x, y]) => sub({ x, y }, N)).map((v) => ({ a: dot(v, u), p: dot(v, n) - off }));
-    const near = Math.min(...cs.map((c) => c.p));
-    if (Math.abs(near) > CONTACT || cs.filter((c) => c.p - near < 0.5).length < 2) continue;
+    const near = Math.min(...cs.map((c) => c.p)), g = G.geo[h.w.id];
+    const drawn = (h.from === h.w.a ? g.o2 : -g.o1) - off; // cara dibujada, si su grosor es especial
+    if (near < Math.min(0, drawn) - CONTACT || near > Math.max(0, drawn) + CONTACT || cs.filter((c) => c.p - near < 0.5).length < 2) continue;
     const a = Math.max(seen[0], Math.min(...cs.map((c) => c.a))), b = Math.min(seen[1], Math.max(...cs.map((c) => c.a)));
     if (b > a) parts.push([a, b]);
   }
@@ -56,8 +58,8 @@ function behindStairs(h, seen) {
 }
 
 /** Superficie y guardapolvo de una media-pared. */
-function faceOfWall(face, i) {
-  const h = face.hs[i], w = h.w, H = wallHeight(w), L = G.geo[w.id].len;
+function faceOfWall(face, i, height) {
+  const h = face.hs[i], w = h.w, H = height ?? wallHeight(w), L = G.geo[w.id].len;
   const seen = visible(face, i), len = Math.max(0, seen[1] - seen[0]);
   const stairs = behindStairs(h, seen);
   let area = (len - stairs.reduce((s, p) => s + p[1] - p[0], 0)) * H;
@@ -74,10 +76,10 @@ function faceOfWall(face, i) {
 }
 
 /** m² (en cm²) de una pared suelta por sus dos caras. null si la pared cierra algún espacio. */
-export function looseArea(w) {
+export function looseArea(w, height) {
   if (!isLoose(w)) return null;
   const face = G.faces[G.faceOf.get(hkey(w.id, w.a))];
-  return face.hs.reduce((s, h, i) => (h.w === w ? s + faceOfWall(face, i).area : s), 0);
+  return face.hs.reduce((s, h, i) => (h.w === w ? s + faceOfWall(face, i, height).area : s), 0);
 }
 
 /** Área de un polígono dentro de un rectángulo. */
@@ -107,21 +109,53 @@ function components() {
   return id;
 }
 
-/** Resumen de cada espacio: [{ id, name, floor (cm²), walls (cm²), skirting (cm) }]. */
+// Un nombre terminado en "desp" (o des, después) va en la tabla Después, sin esa palabra
+const AFTER = /(^|\s)desp?(u[eé]s)?\.?(?=\s|$)/gi;
+const isAfter = (name) => name.match(AFTER) !== null;
+
+/**
+ * Resumen de cada espacio: [{ id, name, after, floor (cm²), walls (cm²), skirting (cm) }].
+ * Las paredes sueltas que no están dentro de ningún espacio van en una fila propia (loose).
+ */
 export function summary() {
   const rows = new Map(); // cara -> fila
   const list = roomFaces().sort((p, q) => Number(p.room.id.slice(1)) - Number(q.room.id.slice(1)));
-  for (const { room, face } of list) rows.set(face, { id: room.id, name: room.name || '', floor: face.floor, walls: 0, skirting: 0 });
+  for (const { room, face } of list) rows.set(face, { id: room.id, name: room.name || '', after: isAfter(room.name || ''), floor: face.floor, walls: 0, skirting: 0 });
   const comp = components();
+  const part = (r) => comp[r.face.hs[0].from];
+  // Un espacio sin nombre sigue a los que están unidos a él, o si no, al más cercano con nombre
+  const named = list.filter((r) => r.room.name);
+  const nearest = (P) => {
+    let best = null, bd = Infinity;
+    for (const r of named) for (const q of r.face.poly) for (const p of P) { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = r; } }
+    return !!best && rows.get(best.face).after;
+  };
+  for (const r of list) {
+    if (r.room.name) continue;
+    const joined = named.filter((q) => part(q) === part(r));
+    rows.get(r.face).after = joined.length ? joined.some((q) => rows.get(q.face).after) : nearest(r.face.poly);
+  }
 
+  // Paredes sueltas fuera de todo espacio: van con el dibujo que tengan más cerca
+  const outside = {};
+  const addOutside = (h, area) => {
+    const after = nearest([doc.nodes[h.from], doc.nodes[h.to]]);
+    outside[after] ||= { id: 'loose', loose: true, name: 'Paredes sueltas', after, floor: 0, walls: 0, skirting: 0 };
+    outside[after].walls += area;
+  };
   // A qué espacio da cada cara: el propio, o el que la rodea si está dibujada adentro
   const owner = new Map();
   for (const face of G.faces) {
     if (rows.has(face)) { owner.set(face, rows.get(face)); continue; }
     const n = face.hs[0].from;
-    const around = list.filter((r) => comp[r.face.hs[0].from] !== comp[n] && pointInPoly(doc.nodes[n], r.face.poly))
+    // Una habitación solo encimada en parte no está "adentro" de la otra
+    const test = face.hs.every((h) => isLoose(h.w)) ? [doc.nodes[n]] : face.poly;
+    const around = list.filter((r) => comp[r.face.hs[0].from] !== comp[n] && test.every((p) => pointInPoly(p, r.face.poly)))
       .sort((p, q) => p.face.area - q.face.area)[0];
-    if (!around) continue;
+    if (!around) {
+      face.hs.forEach((h, i) => { if (isLoose(h.w)) addOutside(h, faceOfWall(face, i).area); });
+      continue;
+    }
     owner.set(face, rows.get(around.face));
     if (face.hs.some((h) => !isLoose(h.w))) rows.get(around.face).floor += polyArea(clearPoly(face, G.geo)); // negativa: hueco
   }
@@ -150,5 +184,5 @@ export function summary() {
     if (s.floor !== true) continue;
     for (const { face } of list) rows.get(face).floor -= areaInRect(face.clear, s);
   }
-  return [...rows.values()].map((r) => ({ ...r, floor: Math.max(0, r.floor), walls: Math.max(0, r.walls), skirting: Math.max(0, r.skirting) }));
+  return [...rows.values(), ...Object.values(outside)].map((r) => ({ ...r, title: r.name.replace(AFTER, '').trim() })).map((r) => ({ ...r, floor: Math.max(0, r.floor), walls: Math.max(0, r.walls), skirting: Math.max(0, r.skirting) }));
 }

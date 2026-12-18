@@ -1,5 +1,5 @@
 // Mover una habitación completa sin deformar nada: ni ella ni sus vecinas.
-import { doc, addNode, addWall, addOpening, attachedTo, rejoin } from './model.js';
+import { doc, addNode, addWall, addOpening, attachedTo, rejoin, calcThick } from './model.js';
 import { G, hkey, sideOffsets, setFace } from './topology.js';
 import { pointInPoly } from './rooms.js';
 
@@ -86,8 +86,9 @@ export function detachRoom(face) {
   for (const id of shared) {
     const w = doc.walls[id], { a, b, len } = w;
     const h = face.hs.find((e) => e.w.id === id), sideA = h.from === a;
-    const { o1, o2 } = sideOffsets(w), own = w.own || {};
+    const { o1, o2 } = sideOffsets(w, calcThick(w)), own = w.own || {};
     delete w.own;
+    delete w.mt;
     const { id: _id, a: _a, b: _b, len: _len, ...props } = w;
     // Cada habitación recupera su pared como era, sin que se mueva su cara interior
     Object.assign(props, own[sideA ? 'a' : 'b']);
