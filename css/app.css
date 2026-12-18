@@ -76,6 +76,22 @@ html, body {
 .mark-dot { fill: #d9660a; }
 .mark-label { fill: #b9540a; font-weight: 800; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }
 .mark.erase-target { opacity: .4; }
+/* Escaleras */
+.stair-outline { fill: #fff; stroke: #1b1b1b; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.stair-fill { fill: #fff; }
+.stair-fill.selected { fill: #dbe9ff; }
+.stair-fill.erase-target { fill: #f6b8b1; }
+.stair-step { stroke: #b5b5b5; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.stair-label { fill: #6a5132; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-linejoin: round; }
+.lock-mode .stair-outline { stroke: #4a90e2; }
+.lock-mode .stair-label { fill: #4a90e2; }
+.lock-mode .stair-outline.fixed { stroke: #000; }
+.lock-mode .stair-label.fixed { fill: #000; }
+/* Tramo borrado que se puede recuperar */
+.ghost { stroke: #d93025; stroke-width: 3px; stroke-dasharray: 9 7; vector-effect: non-scaling-stroke; }
+.ghost.on { stroke: #1f9d55; stroke-width: 7px; }
+/* Esquinas con la herramienta Candado */
+.corner-lock { fill: #fff; fill-opacity: .9; stroke: #4a90e2; }
 /* Candado: pared fijada */
 .lock-body { fill: #111; stroke: #111; }
 .lock-arc { fill: none; stroke: #111; }
@@ -105,7 +121,7 @@ html, body {
 }
 #toolbar.hidden { transform: translateX(-100%); box-shadow: none; }
 #toolbar .tool-btn { width: 56px; min-height: 54px; padding: 3px 0; font-size: 10px; line-height: 1.05; gap: 3px; }
-@media (max-height: 660px) {
+@media (max-height: 770px) {
   #toolbar { gap: 1px; }
   #toolbar .tool-btn { min-height: 46px; gap: 1px; }
   #toolbar .tool-btn svg { width: 24px; height: 24px; }
@@ -196,7 +212,7 @@ html, body {
 
 #toast {
   position: fixed;
-  bottom: 24px;
+  bottom: 92px;
   left: 50%;
   transform: translateX(-50%);
   background: #222;

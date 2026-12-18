@@ -1,4 +1,4 @@
-// Croquis de terreno — etapas 1 a 5.
+// Croquis de terreno — etapas 1 a 6.
 import * as M from './model.js';
 import { view, applyView, toWorld, screenPoint, setScaleAround, zoomAt, fitTo } from './view.js';
 import { render, px, labelSize } from './render.js';
@@ -7,6 +7,8 @@ import { syncRooms, roomAt, roomFaces, setRoomName } from './rooms.js';
 import { detachRoom, movingNodes, isRoomFixed } from './move.js';
 import { NAMES, span, freeSpot, maxWidth, openingAt, markAt, draftAt, runFor, markOn, markPoint, local } from './openings.js';
 import { choices, movable, canChooseShift, applyLength, takeState, putState } from './resize.js';
+import { normalize, snapRoom, fuse, eraseWall, ghostAt, ghostList, restoreGhost } from './join.js';
+import { stairList, groupOf, stairCenter, addStair, stairAt, joinTouching, separate, deleteStair, resizeStair, turnStair, snapStairs } from './stairs.js';
 import { buildToolbar, setButton, toolbarWidth } from './toolbar.js';
 import { openMeasureDialog, openTextDialog, isDialogOpen, closeDialog } from './dialog.js';
 import { settings, saveSettings, prefs, savePrefs } from './settings.js';
@@ -112,6 +114,7 @@ function setupToolbar() {
       { id: 'win', label: 'Ventana', icon: 'window', kind: 'tool' },
       { id: 'vano', label: 'Vano', icon: 'vano', kind: 'tool' },
       { id: 'tape', label: 'Flexómetro', icon: 'tape', kind: 'tool' },
+      { id: 'stairs', label: 'Escalera', icon: 'stairs', kind: 'tool' },
       { id: 'text', label: 'Texto', icon: 'text', kind: 'tool' },
       { id: 'rotate', label: 'Girar 90°', icon: 'rotate', kind: 'tool' },
       { id: 'lock', label: 'Candado', icon: 'lock', kind: 'tool' },      { id: 'erase', label: 'Goma', icon: 'eraser', kind: 'tool' },
@@ -127,7 +130,7 @@ function setupToolbar() {
       { id: 'std', label: 'Estándar', icon: 'settings', kind: 'action', onClick: openStandards },
     ],
     onTool: (id) => {
-      if (id === 'room') return startRoom();
+      if (id === 'room' || id === 'stairs') return startRect(id);
       setTool(id === 'hand' ? null : id);
     },
   });
@@ -136,7 +139,7 @@ function setupToolbar() {
 function updateButtons() {
   if (!buttons) return;
   buttons.hand.classList.toggle('active', ui.tool === null);
-  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'text', 'rotate', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
+  for (const t of ['wall', 'half', 'room', 'door', 'win', 'vano', 'tape', 'stairs', 'text', 'rotate', 'lock', 'erase']) buttons[t].classList.toggle('active', ui.tool === t);
   buttons.undo.disabled = !M.canUndo();
   buttons.redo.disabled = !M.canRedo();
   const alb = prefs.wallType === 'albanileria';
@@ -160,13 +163,13 @@ function toolHint() {
     setHint(pre + (wallTool.pending?.firstDone
       ? 'toca el punto final de la pared'
       : 'toca o arrastra desde el inicio hasta el final. Los círculos son las esquinas; también puedes partir de una marca.').replace(/^./, (c) => (pre ? c : c.toUpperCase())));
-  } else if (ui.tool === 'erase') setHint('Toca lo que quieres borrar');
+  } else if (ui.tool === 'erase') setHint(ghostList().length ? 'Toca lo que quieres borrar, o un tramo punteado para recuperarlo' : 'Toca lo que quieres borrar');
   else if (NAMES[ui.tool]) setHint(`${NAMES[ui.tool]}: toca la pared donde va, o una marca del flexómetro`);
   else if (ui.tool === 'tape') setHint('Toca la pared, cerca de la esquina desde donde quieres medir');
-  else if (ui.tool === 'rotate') setHint('Toca dentro de una habitación para girarla 90°');
-  else if (ui.tool === 'lock') setHint('Toca una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
+  else if (ui.tool === 'rotate') setHint('Toca dentro de una habitación, o una escalera, para girarla 90°');
+  else if (ui.tool === 'lock') setHint('Toca una esquina o una pared para fijarla o soltarla. Toca dentro de una habitación para fijarla completa.');
   else if (ui.tool === 'text') setHint('Toca donde quieres poner un texto, o arrastra uno para moverlo');
-  else setHint('Arrastra una habitación o un texto para moverlo. Deja el dedo apretado para editar.');
+  else setHint('Arrastra una habitación, escalera o texto para moverlo. Deja el dedo apretado para editar.');
 }
 
 function doUndo() { closeDialog(true); wallTool.reset(); if (M.undo()) { toolHint(); changed({ prompt: false }); } }
@@ -193,8 +196,9 @@ function toggleUnit() {
   redraw();
 }
 
+const allPoints = () => [...Object.values(M.doc.nodes), ...stairList().flatMap((s) => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }])];
 function fitAll() {
-  fitTo(Object.values(M.doc.nodes), toolbarWidth());
+  fitTo(allPoints(), toolbarWidth());
   applyView();
   redraw();
 }
@@ -282,7 +286,7 @@ function placeWall(start, a, startExt, dir, len, opts) {
     if (o === w || !o.off) continue;
     const A = M.doc.nodes[o.a], B = M.doc.nodes[o.b], c = norm(sub(B, A));
     const cos = c.x * dir.x + c.y * dir.y;
-    if (Math.abs(cos) > 0.9999) w.off = cos > 0 ? o.off : -o.off;
+    if (Math.abs(cos) > 0.9999) { w.off = cos > 0 ? o.off : -o.off; if (o.base) w.base = cos > 0 ? o.base : -o.base; }
   }
 }
 
@@ -498,10 +502,11 @@ function openContinue(nodeId, dragEnd) {
   });
 }
 
-// ---------------- Habitación rectangular ----------------
-function startRoom() {
+// ---------------- Habitación rectangular y escalera ----------------
+function startRect(tool) {
+  const stairs = tool === 'stairs';
   wallTool.reset();
-  ui.tool = 'room';
+  ui.tool = tool;
   ui.eraseTarget = null;
   updateButtons();
   const H = svg.clientHeight;
@@ -509,7 +514,9 @@ function startRoom() {
   // Centro del área visible que no tapa el panel de medidas
   const W = svg.clientWidth - (svg.clientWidth > 700 ? 300 : 0);
   const c = toWorld({ x: left + (W - left) / 2, y: H / 2 });
-  const t = newWallThick();
+  const t = stairs ? 0 : newWallThick();
+  // Una escalera nueva no se pone encima de otra
+  if (stairs) for (let s; (s = stairAt(c));) c.x = s.x + s.w + 80;
 
   const rectFor = (v) => {
     const L = v.len > 0 ? v.len : 100, A = v.wid > 0 ? v.wid : 100;
@@ -517,10 +524,10 @@ function startRoom() {
   };
   const finish = () => { ui.preview = null; ui.tool = null; toolHint(); redraw(); };
 
-  setHint('Escribe el largo y el ancho interiores');
+  setHint(stairs ? 'Escribe el largo y el ancho de la escalera' : 'Escribe el largo y el ancho interiores');
   openMeasureDialog({
-    title: 'Habitación',
-    note: 'Medidas interiores',
+    title: stairs ? 'Escalera' : 'Habitación',
+    note: stairs ? 'Acércala a otra escalera para unirlas (en L o en U)' : 'Medidas interiores',
     fields: [
       { key: 'len', label: 'Largo (horizontal)', unit: 'cm', value: 100, min: 1, max: 100000 },
       { key: 'wid', label: 'Ancho (vertical)', unit: 'cm', value: 100, min: 1, max: 100000 },
@@ -529,6 +536,7 @@ function startRoom() {
     onOk: (v) => {
       const r = rectFor(v);
       M.checkpoint();
+      if (stairs) { addStair(r.x, r.y, r.w, r.h); finish(); return changed(); }
       const tl = M.addNode(r.x, r.y);
       const tr = M.addNode(r.x + r.w, r.y);
       const br = M.addNode(r.x + r.w, r.y + r.h);
@@ -636,7 +644,7 @@ function openWallPanel(w, wp) {
       if (resized(v)) {
         can = movable(sel);
         if (isFixed(sel)) problem = 'Pared fijada: suéltala con el Candado para cambiar su largo';
-        else if (!can[0] && !can[1]) problem = 'Sus dos esquinas están sujetas por paredes fijadas';
+        else if (!can[0] && !can[1]) problem = 'Sus dos esquinas están fijas: suelta una con el Candado para cambiar el largo';
         else if (fixedEnd(v) !== null) {
           ui.anchor = sel.ends[fixedEnd(v)];
           shift = canChooseShift(sel, fixedEnd(v));
@@ -750,7 +758,7 @@ const textTool = {
 
 // ---------------- Herramienta goma ----------------
 const eraseTool = {
-  target(wp) { return (findText(wp) || markAt(wp, px(22)) || openingAt(wp, px(12)) || findWall(wp))?.id || null; },
+  target(wp) { return (findText(wp) || markAt(wp, px(22)) || openingAt(wp, px(12)) || findWall(wp) || ghostAt(wp, px(20)) || stairAt(wp))?.id || null; },
   down(sp, wp) { ui.eraseTarget = this.target(wp); render(ui); },
   move(sp, wp) {
     const id = this.target(wp);
@@ -762,9 +770,13 @@ const eraseTool = {
     if (!id) return render(ui);
     const wall = M.doc.walls[id] || M.doc.walls[M.doc.openings[id]?.wall];
     if (wall?.fixed) { toast('Pared fijada: suéltala con el Candado para borrar'); return render(ui); }
+    if (M.doc.stairs[id]?.fixed) { toast('Escalera fijada: suéltala con el Candado para borrar'); return render(ui); }
     M.checkpoint();
-    if (M.doc.walls[id]) M.deleteWall(id);
+    if (M.doc.walls[id]) eraseWall(id);
+    else if (M.doc.ghosts[id]) { if (!restoreGhost(id)) toast('Ese tramo ya no calza en el croquis'); }
+    else if (M.doc.stairs[id]) deleteStair(M.doc.stairs[id]);
     else for (const k of ['texts', 'openings', 'marks']) delete M.doc[k][id];
+    toolHint();
     changed();
   },
   cancelGesture() { ui.eraseTarget = null; render(ui); },
@@ -784,6 +796,15 @@ function startRoomDrag(sp, wp) {
   return { type: 'move', roomId: rf.room.id, downS: sp, w0: wp, ids: [], texts: [], orig: {}, moved: false };
 }
 
+/** Arrastrar una escalera, junto con las que estén unidas a ella. */
+function startStairDrag(sp, wp) {
+  const s = stairAt(wp);
+  if (!s) return null;
+  if (s.fixed) return { type: 'pan', last: sp, downS: sp, fixedRoom: true };
+  const list = groupOf(s);
+  return { type: 'move', stair: s.id, downS: sp, w0: wp, ids: [], texts: [], stairs: list.map((o) => o.id), orig: Object.fromEntries(list.map((o) => [o.id, { x: o.x, y: o.y }])), moved: false };
+}
+
 /** Arrastrar una puerta, ventana o vano: se desliza por su pared. */
 function startOpeningDrag(sp, wp) {
   const o = openingAt(wp, px(12));
@@ -795,14 +816,24 @@ function startOpeningDrag(sp, wp) {
 function prepareRoomDrag(g) {
   const faceOfRoom = () => roomFaces().find((rf) => rf.room.id === g.roomId)?.face;
   if (detachRoom(faceOfRoom())) { rebuild(); syncRooms(); }
-  const face = faceOfRoom();
+  let face = faceOfRoom();
   if (!face) return;
+  normalize(face);
+  rebuild();
+  face = faceOfRoom();
   g.ids = movingNodes(face);
   // Cada texto va con el espacio en el que está, si ese espacio se mueve
   const goes = new Set(g.ids);
   g.texts = Object.values(M.doc.texts)
     .filter((t) => roomAt(t)?.face.hs.every((h) => goes.has(h.from)))
     .map((t) => t.id);
+  const inside = (p) => roomAt(p)?.face.hs.every((h) => goes.has(h.from));
+  g.stairs = [...new Set(stairList().filter((s) => inside(stairCenter(s))).flatMap(groupOf))].map((s) => s.id);
+  for (const id of g.stairs) g.orig[id] = { x: M.doc.stairs[id].x, y: M.doc.stairs[id].y };
+  // Los tramos borrados se recuerdan en su lugar dentro de la habitación
+  g.points = Object.values(M.doc.ghosts).filter((q) => inside({ x: (q.A.x + q.B.x) / 2, y: (q.A.y + q.B.y) / 2 })).flatMap((q) => [q.A, q.B]);
+  g.points0 = g.points.map((p) => ({ ...p }));
+  g.walls = new Set(M.wallList().filter((w) => goes.has(w.a) && goes.has(w.b)).map((w) => w.id));
   for (const id of g.ids) g.orig[id] = { x: M.doc.nodes[id].x, y: M.doc.nodes[id].y };
   for (const id of g.texts) g.orig[id] = { x: M.doc.texts[id].x, y: M.doc.texts[id].y };
 }
@@ -821,16 +852,64 @@ function moveDrag(g, sp) {
     if (s !== null) o.at = s + o.anchor * w;
     return render(ui);
   }
-  const dx = wp.x - g.w0.x, dy = wp.y - g.w0.y;  for (const id of g.ids) { const n = M.doc.nodes[id]; n.x = g.orig[id].x + dx; n.y = g.orig[id].y + dy; }
-  for (const id of g.texts) { const t = M.doc.texts[id]; t.x = g.orig[id].x + dx; t.y = g.orig[id].y + dy; }
+  const place = (dx, dy) => {
+    for (const id of g.ids) { const n = M.doc.nodes[id]; n.x = g.orig[id].x + dx; n.y = g.orig[id].y + dy; }
+    for (const id of g.texts) { const t = M.doc.texts[id]; t.x = g.orig[id].x + dx; t.y = g.orig[id].y + dy; }
+    for (const id of g.stairs || []) { const s = M.doc.stairs[id]; s.x = g.orig[id].x + dx; s.y = g.orig[id].y + dy; }
+    (g.points || []).forEach((p, i) => { p.x = g.points0[i].x + dx; p.y = g.points0[i].y + dy; });
+  };
+  const dx = wp.x - g.w0.x, dy = wp.y - g.w0.y;
+  place(dx, dy);
+  // Imán: las paredes atraen desde más lejos que las esquinas
+  let snap = null;
+  if (g.stair) snap = snapStairs(g.stairs.map((id) => M.doc.stairs[id]), px(14));
+  else if (g.walls) { rebuild(); const face = dragFace(g); snap = face && snapRoom(face, g.walls, px(24), px(10)); }
+  if (snap) place(dx + snap.x, dy + snap.y);
   render(ui);
 }
+const dragFace = (g) => roomFaces().find((rf) => rf.room.id === g.roomId)?.face;
 
 function endDrag(g) {
   ui.selectedRoom = null;
-  if (g.moved) changed({ prompt: false });
+  if (!g.moved) return;
+  if (g.stair && joinTouching(M.doc.stairs[g.stair])) toast('Escaleras unidas');
+  if (g.walls) {
+    rebuild();
+    const face = dragFace(g);
+    if (face && fuse(face, g.walls)) toast('Habitaciones unidas');
+  }
+  changed({ prompt: false });
 }
 
+// ---------------- Panel de escalera (dedo apretado) ----------------
+function openStairPanel(s) {
+  ui.selected = [s.id];
+  render(ui);
+  setHint('');
+  const size = { w: s.w, h: s.h };
+  openMeasureDialog({
+    title: 'Escalera',
+    fields: [
+      { key: 'w', label: 'Largo (horizontal)', unit: 'cm', value: Math.round(s.w * 10) / 10, min: 1, max: 100000 },
+      { key: 'h', label: 'Ancho (vertical)', unit: 'cm', value: Math.round(s.h * 10) / 10, min: 1, max: 100000 },
+    ],
+    segments: groupOf(s).length < 2 ? [] : [{
+      key: 'join', value: 'yes', choices: [{ value: 'yes', label: 'Unida' }, { value: 'no', label: 'Separar' }],
+    }],
+    onClose: () => { ui.selected = null; },
+    onOk: (v) => {
+      const cur = M.doc.stairs[s.id];
+      toolHint();
+      if (!cur || !v.touched.size) return redraw();
+      if (cur.fixed) { toast('Escalera fijada: suéltala con el Candado para cambiarla'); return redraw(); }
+      M.checkpoint();
+      if (v.join === 'no') separate(cur);
+      resizeStair(cur, v.touched.has('w') ? v.w : size.w, v.touched.has('h') ? v.h : size.h);
+      changed();
+    },
+    onCancel: () => { toolHint(); redraw(); },
+  });
+}
 // ---------------- Puertas, ventanas y vanos ----------------
 const openingTool = {
   downS: null, moved: false, result: null,
@@ -958,25 +1037,35 @@ const rotateTool = {
   cancelGesture() {},
   up(sp, wp) {
     if (dist(sp, this.downS) > 12) return;
+    const st = stairAt(wp);
+    if (st) {
+      if (st.fixed) return toast('Escalera fijada: suéltala con el Candado para girarla');
+      M.checkpoint();
+      const list = groupOf(st), m = (lo, hi) => (Math.min(...list.map(lo)) + Math.max(...list.map(hi))) / 2;
+      const c = { x: m((s) => s.x, (s) => s.x + s.w), y: m((s) => s.y, (s) => s.y + s.h) };
+      list.forEach((s) => turnStair(s, c));
+      return changed({ prompt: false });
+    }
     const rf = roomAt(wp);
-    if (!rf) return toast('Toca dentro de una habitación');
+    if (!rf) return toast('Toca dentro de una habitación o una escalera');
     if (isRoomFixed(rf.face)) return toast('Habitación fijada: suéltala con el Candado para girarla');
     M.checkpoint();
-    const g = { roomId: rf.room.id, ids: [], texts: [], orig: {} };
+    const g = { roomId: rf.room.id, ids: [], texts: [], stairs: [], points: [], orig: {} };
     prepareRoomDrag(g);
     const P = roomFaces().find((x) => x.room.id === g.roomId).face.poly;
     const mid = (k) => (Math.min(...P.map((p) => p[k])) + Math.max(...P.map((p) => p[k]))) / 2;
     const cx = mid('x'), cy = mid('y');
-    for (const o of [...g.ids.map((id) => M.doc.nodes[id]), ...g.texts.map((id) => M.doc.texts[id])]) {
+    for (const o of [...g.ids.map((id) => M.doc.nodes[id]), ...g.texts.map((id) => M.doc.texts[id]), ...g.points]) {
       const dx = o.x - cx, dy = o.y - cy;
       o.x = cx - dy;
       o.y = cy + dx;
     }
+    for (const id of g.stairs) turnStair(M.doc.stairs[id], { x: cx, y: cy });
     changed({ prompt: false });
   },
 };
 
-// ---------------- Candado (fijar paredes) ----------------
+// ---------------- Candado (fijar esquinas, paredes y escaleras) ----------------
 const lockTool = {
   downS: null,
   down(sp) { this.downS = sp; },
@@ -984,6 +1073,17 @@ const lockTool = {
   cancelGesture() {},
   up(sp, wp) {
     if (dist(sp, this.downS) > 12) return;
+    // Primero las esquinas, después las paredes, las escaleras y la habitación completa
+    const n = findNode(wp, 24);
+    const s = n || findWall(wp) ? null : stairAt(wp);
+    if (n || s) {
+      M.checkpoint();
+      const fix = !(n || s).fixed;
+      for (const x of n ? [n] : groupOf(s)) { if (fix) x.fixed = true; else delete x.fixed; }
+      navigator.vibrate?.(20);
+      toast((n ? 'Esquina ' : 'Escalera ') + (fix ? 'fijada' : 'suelta'));
+      return changed();
+    }
     const w = findWall(wp);
     const rf = w ? null : roomAt(wp);
     const walls = w ? [w] : rf ? [...new Set(rf.face.hs.map((h) => h.w))] : [];
@@ -1030,14 +1130,16 @@ function startLongPress(sp) {
       const t = findText(wp);
       const o = t ? null : openingAt(wp, px(12));
       const w = t || o ? null : findWall(wp);
-      const rf = t || o || w ? null : roomAt(wp);
-      if (!t && !o && !w && !rf) return;
+      const s = t || o || w ? null : stairAt(wp);
+      const rf = t || o || w || s ? null : roomAt(wp);
+      if (!t && !o && !w && !s && !rf) return;
       if (gesture?.type === 'tool') activeTool()?.cancelGesture();
       gesture = { type: 'none' };
       navigator.vibrate?.(30);
       if (t) editText(t);
       else if (o) openOpeningPanel(o);
       else if (w) openWallPanel(w, wp);
+      else if (s) openStairPanel(s);
       else renameRoom(rf.room.id);
     }, LONG_MS),
   };
@@ -1069,7 +1171,7 @@ svg.addEventListener('pointerdown', (e) => {
   startLongPress(sp);
   if (!activeTool()) {
     // Mover: arrastrar un texto, una habitación, o la hoja si se toca fuera de ellos
-    gesture = startTextDrag(sp, toWorld(sp)) || startOpeningDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
+    gesture = startTextDrag(sp, toWorld(sp)) || startOpeningDrag(sp, toWorld(sp)) || startStairDrag(sp, toWorld(sp)) || startRoomDrag(sp, toWorld(sp)) || { type: 'pan', last: sp };
     return;
   }
   gesture = { type: 'tool' };
@@ -1090,7 +1192,7 @@ svg.addEventListener('pointermove', (e) => {
     applyView();
     render(ui);
   } else if (gesture.type === 'pan') {
-    if (gesture.fixedRoom && dist(sp, gesture.downS) > 12) { gesture.fixedRoom = false; toast('Habitación fijada: solo se mueve la hoja'); }
+    if (gesture.fixedRoom && dist(sp, gesture.downS) > 12) { gesture.fixedRoom = false; toast('Está fijada con el Candado: solo se mueve la hoja'); }
     view.tx += sp.x - gesture.last.x;
     view.ty += sp.y - gesture.last.y;
     gesture.last = sp;
@@ -1148,7 +1250,7 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
 
 // ---------------- Inicio ----------------
 setupToolbar();
-fitTo(Object.values(M.doc.nodes), toolbarWidth());
+fitTo(allPoints(), toolbarWidth());
 applyView();
 toolHint();
 changed({ prompt: false });

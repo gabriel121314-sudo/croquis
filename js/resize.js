@@ -154,8 +154,8 @@ function displacements(F, P, d, edited, whole) {
   return clash ? null : disp;
 }
 
-/** ¿Alguna pared fijada cambiaría con este movimiento? */
-const hitsLock = (disp) => wallList().some((w) => w.fixed && (disp.has(w.a) || disp.has(w.b)));
+/** ¿Alguna esquina o pared fijada cambiaría con este movimiento? */
+const hitsLock = (disp) => [...disp.keys()].some((n) => doc.nodes[n].fixed) || wallList().some((w) => w.fixed && (disp.has(w.a) || disp.has(w.b)));
 
 /** Para cada punta de lo elegido: ¿se puede mover? */
 export function movable(sel) {
@@ -206,7 +206,7 @@ export function applyLength(sel, fixed, target, whole) {
     putState(state);
     disp = displacements(F, P, mul(u, move), sel.walls, whole);
     if (!disp) return 'Así también se movería la otra esquina. Prueba dejando fija la otra.';
-    if (hitsLock(disp)) return 'Movería una pared fijada con el Candado';
+    if (hitsLock(disp)) return 'Se movería una esquina o pared fijada con el Candado';
     for (const [n, v] of disp) Object.assign(doc.nodes[n], add(doc.nodes[n], v));
     for (const w of wallList()) {
       const a = disp.has(w.a), b = disp.has(w.b);

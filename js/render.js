@@ -7,6 +7,8 @@ import { rebuild } from './topology.js';
 import { roomFaces, roomCenter } from './rooms.js';
 import { span, markPoint } from './openings.js';
 import { hkey } from './topology.js';
+import { stairList, groupOf } from './stairs.js';
+import { ghostList } from './join.js';
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -88,12 +90,47 @@ function openingSvg(o, g, cls) {
 
 /** ¿Se muestra la medida de este tramo? (por cada cara cortada y cada cara interior) */
 function showRun(G, r, A, B, n) {
+  if (r.len < 1) return false; // tapado por las paredes vecinas
   if (!r.loose) return r.inner || r.cut;
   if (r.cut) return true;
   const otherCut = r.hs.some((h) => G.runOf.get(hkey(h.w.id, h.to)).cut);
   if (otherCut) return r.inner;
   const up = upNormal(A, B); // pared suelta sin cortes: una sola medida, arriba
   return up.x * n.x + up.y * n.y > 0;
+}
+
+/** Escaleras: contorno común del grupo, peldaños y medidas por dentro. */
+function stairsSvg(ui, fs) {
+  let shapes = '', labels = '';
+  const done = new Set();
+  const rect = (s, cls) => `<rect class="${cls}" x="${f(s.x)}" y="${f(s.y)}" width="${f(s.w)}" height="${f(s.h)}"/>`;
+  for (const s0 of stairList()) {
+    if (done.has(s0.id)) continue;
+    const list = groupOf(s0), fx = s0.fixed ? ' fixed' : '';
+    list.forEach((s) => done.add(s.id));
+    shapes += list.map((s) => rect(s, 'stair-outline' + fx)).join('');
+    for (const s of list) {
+      shapes += rect(s, 'stair-fill' + (ui.eraseTarget === s.id ? ' erase-target' : ui.selected?.includes(s.id) ? ' selected' : ''));
+      const wide = s.w > s.h, n = Math.max(2, Math.round(Math.max(s.w, s.h) / 27));
+      for (let i = 1; i < n; i++) {
+        const x = s.x + (s.w * i) / n, y = s.y + (s.h * i) / n;
+        shapes += wide ? `<line class="stair-step" x1="${f(x)}" y1="${f(s.y)}" x2="${f(x)}" y2="${f(s.y + s.h)}"/>`
+          : `<line class="stair-step" x1="${f(s.x)}" y1="${f(y)}" x2="${f(s.x + s.w)}" y2="${f(y)}"/>`;
+      }
+      const c = 'stair-label' + fx, O = { x: s.x, y: s.y };
+      labels += textAt(O, { x: s.x + s.w, y: s.y }, { x: 0, y: 1 }, fs * 0.8, fmtLen(s.w), c, fs * 0.9, s.fixed && s === s0);
+      labels += textAt(O, { x: s.x, y: s.y + s.h }, { x: 1, y: 0 }, fs * 0.8, fmtLen(s.h), c, fs * 0.9);
+    }
+  }
+  return { shapes, labels };
+}
+
+/** Candadito en una esquina. */
+function cornerLock(c, r, cls) {
+  const k = (r * 1.3) / 24;
+  return `<circle class="${cls}" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(r)}" stroke-width="${f(r * 0.17)}"/>
+    <g transform="translate(${f(c.x)} ${f(c.y)}) scale(${k}) translate(-12 -12.5)">
+    <path class="lock-arc" stroke-width="3" d="M8 11V7.5a4 4 0 0 1 8 0V11"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/></g>`;
 }
 
 export function render(ui = {}) {
@@ -113,6 +150,10 @@ export function render(ui = {}) {
       stroke-width="${f(fs * 0.3)}" text-anchor="middle" dominant-baseline="central">${esc(nm)}</text>`;
   }
 
+  const stairs = stairsSvg(ui, fs);
+  rooms += stairs.shapes;
+  labels += stairs.labels;
+
   // Textos libres
   for (const t of Object.values(doc.texts)) {
     const cls = 'free-text' + (ui.eraseTarget === t.id ? ' erase-target' : '');
@@ -129,6 +170,12 @@ export function render(ui = {}) {
     if (ui.selected?.includes(w.id)) cls += ' selected';
     outline += `<polygon class="wall-outline${w.fixed ? ' fixed' : ''}" points="${p}"/>`;
     fill += `<polygon class="${cls}" points="${p}"/>`;
+  }
+
+  for (const { poly, wall } of G.joints) {
+    const p = pts(poly);
+    outline += `<polygon class="wall-outline${wall.fixed ? ' fixed' : ''}" points="${p}"/>`;
+    fill += `<polygon class="wall-fill ${wall.type === 'albanileria' ? 'alb' : 'tab'}${wall.kind === 'half' ? ' half' : ''}" points="${p}"/>`;
   }
 
   // Largos: cada cara muestra lo suyo. Una pared cortada separa su medida solo por el lado del corte.
@@ -169,14 +216,21 @@ export function render(ui = {}) {
     }
   }
 
-  // Esquina que queda fija al cambiar el largo de una pared
-  if (ui.anchor && doc.nodes[ui.anchor]) {
-    const c = G.center[ui.anchor] || doc.nodes[ui.anchor], k = px(22) / 24;
-    overlay += `<circle class="anchor-dot" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(17))}" stroke-width="${f(px(3))}"/>
-      <g transform="translate(${f(c.x)} ${f(c.y)}) scale(${k}) translate(-12 -12.5)">
-      <path class="lock-arc" stroke-width="3" d="M8 11V7.5a4 4 0 0 1 8 0V11"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/></g>`;
+  // Esquinas fijas, y todas las esquinas mientras se usa el Candado
+  for (const n of Object.values(doc.nodes)) {
+    const c = G.center[n.id] || n;
+    if (n.fixed) overlay += cornerLock(c, px(ui.tool === 'lock' ? 13 : 9), 'anchor-dot');
+    else if (ui.tool === 'lock') overlay += `<circle class="corner-lock" cx="${f(c.x)}" cy="${f(c.y)}" r="${f(px(9))}" stroke-width="${f(px(2.5))}"/>`;
   }
+  // Esquina que queda fija al cambiar el largo de una pared
+  if (ui.anchor && doc.nodes[ui.anchor]) overlay += cornerLock(G.center[ui.anchor] || doc.nodes[ui.anchor], px(17), 'anchor-dot');
 
+  // Tramos borrados que se pueden recuperar con la Goma
+  if (ui.tool === 'erase') {
+    for (const { id, A, B } of ghostList()) {
+      overlay += `<line class="ghost${ui.eraseTarget === id ? ' on' : ''}" x1="${f(A.x)}" y1="${f(A.y)}" x2="${f(B.x)}" y2="${f(B.y)}"/>`;
+    }
+  }
   const pv = ui.preview;
   if (pv?.tape) {
     const { from, to, label } = pv.tape;
@@ -188,7 +242,7 @@ export function render(ui = {}) {
     overlay += `<circle class="mark-dot" cx="${f(from.x)}" cy="${f(from.y)}" r="${f(px(7))}"/>`;
   } else if (pv?.rect) {
     const { x, y, w, h, t } = pv.rect;
-    overlay += `<rect class="preview-room-out" x="${f(x - t)}" y="${f(y - t)}" width="${f(w + 2 * t)}" height="${f(h + 2 * t)}"/>`;
+    if (t) overlay += `<rect class="preview-room-out" x="${f(x - t)}" y="${f(y - t)}" width="${f(w + 2 * t)}" height="${f(h + 2 * t)}"/>`;
     overlay += `<rect class="preview-room-in" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" stroke-width="${f(px(2))}"/>`;
     overlay += textAt({ x, y }, { x: x + w, y }, { x: 0, y: 1 }, fs * 0.8, fmtLen(w), 'preview-label', fs);
     overlay += textAt({ x, y }, { x, y: y + h }, { x: 1, y: 0 }, fs * 0.8, fmtLen(h), 'preview-label', fs);

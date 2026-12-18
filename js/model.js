@@ -6,7 +6,7 @@ import { settings } from './settings.js';
 const STORE_KEY = 'croquis.current.v1';
 
 function emptyDoc() {
-  return { v: 1, seq: 1, nodes: {}, walls: {}, rooms: {}, texts: {}, openings: {}, marks: {} };
+  return { v: 1, seq: 1, nodes: {}, walls: {}, rooms: {}, texts: {}, openings: {}, marks: {}, stairs: {}, ghosts: {} };
 }
 
 export let doc = loadLocal() || emptyDoc();
@@ -19,6 +19,8 @@ function loadLocal() {
     d.texts ||= {};
     d.openings ||= {};
     d.marks ||= {};
+    d.stairs ||= {};
+    d.ghosts ||= {};
     return d;
   } catch { return null; }
 }
@@ -55,7 +57,7 @@ function line(w) {
 }
 
 /** Anota dónde está (en la hoja) cada elemento de una pared antes de modificarla. */
-function grab(w) {
+export function grab(w) {
   const { A, u } = line(w);
   return attachedTo(w.id).map((o) => {
     // Centro del elemento: decide a qué tramo pertenece si la pared se parte
@@ -65,7 +67,7 @@ function grab(w) {
 }
 
 /** Pega un elemento a la pared w en el mismo lugar de la hoja donde estaba. */
-function attach({ o, u, P }, w) {
+export function attach({ o, u, P }, w) {
   const l = line(w);
   if (l.u.x * u.x + l.u.y * u.y < 0) { // la pared nueva va en sentido contrario
     o.side = -o.side;
@@ -92,13 +94,24 @@ export function splitWall(wallId, P) {
   const m = addNode(P.x, P.y);
   const { id: _id, a: _a, b: _b, len: _len, ...props } = w;
   const B = doc.nodes[w.b], A = doc.nodes[w.a];
-  const r = (v) => Math.round(v * 10) / 10;
+  const r = (v) => Math.round(v * 1000) / 1000;
   const other = doc.walls[addWall(m, w.b, r(Math.hypot(B.x - P.x, B.y - P.y)), props)];
   w.b = m;
   w.len = r(Math.hypot(P.x - A.x, P.y - A.y));
   const { A: A0, u, L } = line(w);
   for (const it of items) attach(it, (it.C.x - A0.x) * u.x + (it.C.y - A0.y) * u.y <= L ? w : other);
   return m;
+}
+
+/** Mueve una esquina; sus paredes se ajustan y lo pegado a ellas queda en su lugar. */
+export function moveNode(id, P) {
+  const ws = wallsAt(id).map((w) => ({ w, items: grab(w), L: line(w).L }));
+  doc.nodes[id].x = P.x;
+  doc.nodes[id].y = P.y;
+  for (const { w, items, L } of ws) {
+    w.len = Math.round((w.len + line(w).L - L) * 1000) / 1000;
+    for (const it of items) attach(it, w);
+  }
 }
 
 let saveTimer = null;
@@ -152,7 +165,10 @@ export function rejoin(nodeId) {
   if (ws.length !== 2) return;
   const [p, q] = ws;
   const same = (k) => p[k] === q[k];
-  if (!(same('kind') && same('type') && same('thick') && same('height'))) return;
+  if (!(same('kind') && same('type') && same('thick') && same('height')) || p.own || q.own) return;
+  // El grosor debe ir hacia el mismo lado (q puede estar dibujada en sentido contrario)
+  const flip = (p.a === nodeId) === (q.a === nodeId) ? -1 : 1;
+  if ((p.off || 0) !== flip * (q.off || 0) || (p.off && Math.abs((p.base || 0) - flip * (q.base || 0)) > 0.01)) return;
   const far = (w) => (w.a === nodeId ? w.b : w.a);
   const N = doc.nodes[nodeId], P = doc.nodes[far(p)], Q = doc.nodes[far(q)];
   const ux = P.x - N.x, uy = P.y - N.y, vx = Q.x - N.x, vy = Q.y - N.y;

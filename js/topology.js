@@ -73,9 +73,7 @@ export function rebuild() {
     if (li && !ri) roomSide = 1;
     else if (ri && !li) roomSide = -1;
     if (w.off == null && (li || ri)) w.off = -roomSide;
-    if (w.off === -1) { o1 = -t; o2 = 0; }
-    else if (w.off === 1) { o1 = 0; o2 = t; }
-    else { o1 = -t / 2; o2 = t / 2; }
+    ({ o1, o2 } = sideOffsets(w));
     // Pared entre dos espacios distintos (no una pared suelta dentro de uno solo)
     const shared = li && ri && left !== right;
     geo[w.id] = { w, A, B, u, n, t, o1, o2, roomSide, shared, len: dist(A, B) };
@@ -83,13 +81,24 @@ export function rebuild() {
 
   G = { star, faces, faceOf, geo, ...faceRuns(star, faces, faceOf, geo), center: {} };
   for (const f of faces) if (f.inner) { f.clear = clearPoly(f, geo); f.floor = polyArea(f.clear); }
+  const corner = {}; // puntas de cada pared en su esquina, para rellenar el encuentro
   for (const id in geo) {
     const g = geo[id];
     const ea = endPoints(g, g.w.a);
     const eb = endPoints(g, g.w.b);
     g.poly = [ea.R, eb.L, eb.R, ea.L];
+    corner[hkey(id, g.w.a)] = ea;
+    corner[hkey(id, g.w.b)] = eb;
     (G.center[g.w.a] ||= []).push(ea.L, ea.R);
     (G.center[g.w.b] ||= []).push(eb.L, eb.R);
+  }
+  // Encuentros de tres o más paredes de distinto grosor: el hueco que queda al centro
+  G.joints = [];
+  for (const n in star) {
+    if (star[n].length < 3) continue;
+    const poly = star[n].flatMap((e) => { const c = corner[hkey(e.w.id, n)]; return [c.R, c.L]; });
+    const wide = star[n].map((e) => e.w).sort((p, q) => wallThick(q) - wallThick(p))[0];
+    if (polyArea(poly) > 0.5) G.joints.push({ poly, wall: wide });
   }
   // Punto medio de cada esquina (centro del encuentro de las paredes)
   for (const n in G.center) {
@@ -99,10 +108,26 @@ export function rebuild() {
   return G;
 }
 
+/**
+ * Bordes de una pared respecto de su línea de esquinas. `base` es la cara que no se mueve
+ * si cambia el grosor (0 = la línea misma); `off`, hacia qué lado crece.
+ */
+export function sideOffsets(w) {
+  const t = wallThick(w), b = w.base || 0;
+  if (w.off === -1) return { o1: b - t, o2: b };
+  if (w.off === 1) return { o1: b, o2: b + t };
+  return { o1: -t / 2, o2: t / 2 };
+}
+/** Fija la cara de un lado a `d` cm de la línea (hacia ese lado); el grosor crece hacia el otro. */
+export function setFace(w, sideA, d) {
+  w.off = sideA ? -1 : 1;
+  if (Math.abs(d) > 1e-6) w.base = sideA ? d : -d; else delete w.base;
+}
+
 const polyArea = (P) => P.reduce((s, p, i) => s + cross(p, P[(i + 1) % P.length]), 0) / 2;
 
 /** Cara visible de una media-pared, del lado de su espacio: normal y distancia a la línea de esquinas. */
-function faceLine(h, geo) {
+export function faceLine(h, geo) {
   const g = geo[h.w.id], fwd = h.from === h.w.a;
   const u = fwd ? g.u : mul(g.u, -1);
   return { u, n: { x: -u.y, y: u.x }, off: fwd ? g.o2 : -g.o1 };
@@ -117,12 +142,25 @@ function cornerShift(h, k, geo) {
 }
 
 /** Contorno interior real de un espacio (descuenta el grosor; ignora paredes sueltas). */
-function clearPoly(face, geo) {
+/** Contorno de un espacio sin las paredes sueltas que entran en él. */
+export function simpleFace(face) {
   let hs = [...face.hs];
   for (let i = 0; i < hs.length && hs.length > 2;) {
     const j = (i + 1) % hs.length;
     if (hs[i].w === hs[j].w) { hs = hs.filter((_, k) => k !== i && k !== j); i = 0; } else i++;
   }
+  return hs;
+}
+
+/** Esquina interior real entre la media-pared h y la anterior, o null si hay un escalón entre ellas. */
+export function faceCorner(h, prev, geo = G.geo) {
+  const N = doc.nodes[h.from], H = faceLine(h, geo), K = faceLine(prev, geo);
+  if (Math.abs(cross(H.u, K.u)) >= 0.05) return add(N, add(mul(H.n, H.off), mul(H.u, cornerShift(h, prev, geo))));
+  return Math.abs(H.off - K.off) > 0.01 ? null : add(N, mul(H.n, H.off));
+}
+
+function clearPoly(face, geo) {
+  const hs = simpleFace(face);
   const out = [];
   hs.forEach((h, i) => {
     const prev = hs[(i - 1 + hs.length) % hs.length];
@@ -149,9 +187,13 @@ export function bodyAcross(g, dir) {
 }
 
 /** La media-pared k sigue derecho a h y es la misma pared (cortada por otra en ese punto). */
-function continues(star, h, k) {
+function continues(star, h, k, geo) {
   if (h.w === k.w || star[h.to].length < 3) return false;
-  if (['kind', 'type', 'thick', 'height'].some((p) => h.w[p] !== k.w[p])) return false;
+  // Un tramo compartido se compara por cómo es la pared de esta habitación
+  const mine = (e) => e.w.own?.[e.from === e.w.a ? 'a' : 'b'] || e.w;
+  const p = mine(h), q = mine(k);
+  if (['kind', 'type', 'thick', 'height'].some((x) => p[x] !== q[x])) return false;
+  if (Math.abs(faceLine(h, geo).off - faceLine(k, geo).off) > 0.01) return false;
   return Math.cos(h.ang - k.ang) > 0.9999;
 }
 
@@ -164,15 +206,15 @@ function continues(star, h, k) {
  */
 function faceRuns(star, faces, faceOf, geo) {
   const runs = [], runOf = new Map();
-  const chained = (h) => star[h.to].some((k) => continues(star, h, k));
+  const chained = (h) => star[h.to].some((k) => continues(star, h, k, geo));
   for (const face of faces) {
     const n = face.hs.length;
     let start = 0;
-    while (start < n - 1 && continues(star, face.hs[(start - 1 + n) % n], face.hs[start])) start++;
+    while (start < n - 1 && continues(star, face.hs[(start - 1 + n) % n], face.hs[start], geo)) start++;
     for (let i = 0; i < n; i++) {
       const h = face.hs[(start + i) % n];
       const prev = i ? face.hs[(start + i - 1) % n] : null;
-      if (prev && continues(star, prev, h)) runs[runs.length - 1].hs.push(h);
+      if (prev && continues(star, prev, h, geo)) runs[runs.length - 1].hs.push(h);
       else runs.push({ hs: [h], face, inner: face.inner, prev: face.hs[(start + i - 1 + n) % n] });
       runs[runs.length - 1].next = face.hs[(start + i + 1) % n];
     }
@@ -181,7 +223,7 @@ function faceRuns(star, faces, faceOf, geo) {
     const first = r.hs[0], last = r.hs[r.hs.length - 1];
     r.fixed = r.hs.every((h) => h.w.fixed);
     r.loose = r.hs.every((h) => faceOf.get(hkey(h.w.id, h.w.a)) === faceOf.get(hkey(h.w.id, h.w.b)));
-    r.cut = chained(last) || chained({ w: first.w, from: first.to, to: first.from, ang: first.ang + Math.PI });
+    r.cut = chained(last) || star[first.from].some((k) => continues(star, { w: k.w, from: k.to, to: first.from, ang: k.ang + Math.PI }, first, geo));
     // Una esquina simple de paredes sueltas no descuenta: ahí vale lo que se escribió.
     const hidden = (node, h, k, sign) => {
       if (h.w === k.w) return 0;

@@ -1,6 +1,6 @@
 // Mover una habitación completa sin deformar nada: ni ella ni sus vecinas.
 import { doc, addNode, addWall, addOpening, attachedTo, rejoin } from './model.js';
-import { G, hkey } from './topology.js';
+import { G, hkey, sideOffsets, setFace } from './topology.js';
 import { pointInPoly } from './rooms.js';
 
 /**
@@ -84,12 +84,20 @@ export function detachRoom(face) {
     w.b = at(w.b);
   }
   for (const id of shared) {
-    const { id: _id, a, b, len, ...props } = doc.walls[id];
+    const w = doc.walls[id], { a, b, len } = w;
+    const h = face.hs.find((e) => e.w.id === id), sideA = h.from === a;
+    const { o1, o2 } = sideOffsets(w), own = w.own || {};
+    delete w.own;
+    const { id: _id, a: _a, b: _b, len: _len, ...props } = w;
+    // Cada habitación recupera su pared como era, sin que se mueva su cara interior
+    Object.assign(props, own[sideA ? 'a' : 'b']);
+    Object.assign(w, own[sideA ? 'b' : 'a']);
+    setFace(props, sideA, sideA ? o2 : -o1);
+    setFace(w, !sideA, sideA ? -o1 : o2);
     const nid = addWall(at(a), at(b), len, props);
     // Cada copia del muro conserva sus puertas, ventanas y vanos
     for (const o of attachedTo(id)) if (o.kind) addOpening({ ...o, wall: nid });
     // Solo el lado de esta habitación pasa a la copia; el otro lado sigue siendo de la vecina.
-    const h = face.hs.find((e) => e.w.id === id);
     keyMap.set(hkey(id, h.from), hkey(nid, at(h.from)));
   }
   // Las habitaciones recuerdan su contorno: se actualiza para no perder sus nombres.
@@ -100,10 +108,10 @@ export function detachRoom(face) {
   return true;
 }
 
-/** Una habitación con alguna pared fijada no se mueve. */
+/** Una habitación con alguna pared o esquina fijada no se mueve. */
 export function isRoomFixed(face) {
-  const { contourWalls, moving } = plan(face);
-  return [...contourWalls, ...moving].some((id) => doc.walls[id].fixed);
+  const { contourWalls, contourNodes, moving } = plan(face);
+  return [...contourWalls, ...moving].some((id) => doc.walls[id].fixed) || [...contourNodes].some((n) => doc.nodes[n].fixed);
 }
 
 /** Esquinas que se mueven con la habitación. */
