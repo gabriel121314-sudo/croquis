@@ -1,0 +1,18 @@
+// Iconos SVG (24x24, trazo con currentColor).
+const wrap = (inner, extra = '') =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${inner}</svg>`;
+
+export const ICONS = {
+  hand: wrap('<path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V10"/><path d="M11 10V4a1.5 1.5 0 0 1 3 0v6"/><path d="M14 10V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a7 7 0 0 1-5.6-2.8L3.6 14.6a1.6 1.6 0 0 1 2.5-2L8 15V11"/>'),
+  wall: wrap('<rect x="2.5" y="9.5" width="19" height="5" fill="currentColor" stroke="none"/><path d="M2.5 6v12M21.5 6v12" stroke-width="1.6"/>'),
+  eraser: wrap('<path d="M7 21 3 17a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4.6 4.6a2 2 0 0 1 0 2.8L11 21Z"/><path d="M8.5 9.5 15 16"/><path d="M11 21h10"/>'),
+  undo: wrap('<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>'),
+  redo: wrap('<path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h4"/>'),
+  fit: wrap('<path d="M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>'),
+  snapOn: wrap('<path d="M4 20h16"/><path d="M4 20 15 6"/><path d="M10.5 20a6.5 6.5 0 0 0-1.9-4.6"/><circle cx="15" cy="6" r="1.6" fill="currentColor"/>'),
+  snapOff: wrap('<path d="M4 20h16"/><path d="M4 20 17 9" stroke-dasharray="2.5 2.5"/><path d="M18 4c-2 1-3 2.5-3 4.5"/>'),
+  chevronLeft: wrap('<path d="m15 5-7 7 7 7"/>', 'stroke-width="3"'),
+  turnLeft: wrap('<path d="M14 20v-7a4 4 0 0 0-4-4H4"/><path d="m8 5-4 4 4 4"/>', 'stroke-width="2.5"'),
+  turnRight: wrap('<path d="M10 20v-7a4 4 0 0 1 4-4h6"/><path d="m16 5 4 4-4 4"/>', 'stroke-width="2.5"'),
+  backspace: wrap('<path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z"/><path d="m12 9 6 6M18 9l-6 6"/>'),
+};
